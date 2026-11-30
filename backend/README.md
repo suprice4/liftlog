@@ -15,6 +15,16 @@ npm run start:dev
 - Swagger UI: http://localhost:3000/api/docs
 - Health check: http://localhost:3000/health → `{"status":"ok","db":"up"}`
 
+## Trying the auth flow in Swagger
+
+1. Open http://localhost:3000/api/docs.
+2. `POST /auth/register` → **Try it out** → set an email and a password of
+   8-72 characters → **Execute**. Copy `accessToken` from the response.
+3. Click **Authorize** (top right), paste the token, **Authorize**, **Close**.
+4. `GET /auth/me` → **Try it out** → **Execute**. It returns your user.
+
+`POST /auth/login` returns a fresh token the same way. Tokens last 7 days.
+
 The generated Prisma client is written to `src/generated/prisma` and is
 gitignored: `postinstall` and `build` regenerate it, so Render gets a client
 without it being committed.
@@ -51,6 +61,8 @@ missing or malformed one fails the process instead of surfacing later.
 | `PORT` | no (`3000`) | HTTP port |
 | `DATABASE_URL` | **yes** | Runtime connection: Supabase transaction pooler, port 6543 |
 | `DIRECT_URL` | no | Migrations only: Supabase session pooler, port 5432. The Prisma CLI needs it; the running app does not, so Render can omit it |
+| `JWT_SECRET` | **yes** | Access-token signing key, 32 chars minimum. Generate with `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"` |
+| `JWT_EXPIRES_IN` | no (`7d`) | Access-token lifetime |
 
 ## Layout
 
@@ -64,7 +76,10 @@ backend/
 │   ├── main.ts                 bootstrap: validation, CORS, Swagger, port
 │   ├── app.module.ts           root module
 │   ├── config/env.validation.ts
+│   ├── common/decorators/      @Public()
 │   ├── prisma/                 PrismaModule + PrismaService (Nest wiring)
+│   ├── users/                  UsersService, the only place user rows are read
+│   ├── auth/                   register / login / me, JWT guard, @CurrentUser()
 │   └── health/                 GET /health
 └── test/                       e2e specs
 ```
@@ -72,8 +87,12 @@ backend/
 ## Conventions
 
 - Every endpoint has DTOs with `class-validator` and Swagger decorators. No `any`.
-- Every query is scoped to the authenticated user; a `userId` from a request
-  body is never trusted.
+- Every route is protected by a global `JwtAuthGuard`. Open routes opt out
+  with `@Public()`; today that is `/health`, `/auth/register` and
+  `/auth/login`.
+- Every query is scoped to the authenticated user, taken from
+  `@CurrentUser()`; a `userId` from a request body is never trusted.
+- `passwordHash` never leaves the API: reads go through `userSafeSelect`.
 - Controllers stay thin; services hold the logic and get unit tests with
   Prisma mocked.
 - New env vars go into `.env.example` **and** `env.validation.ts`.

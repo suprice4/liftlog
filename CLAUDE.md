@@ -89,9 +89,12 @@ FitnessTracker/          ← git root (monorepo)
 
 ## Current status
 - [x] **Task 1: Backend foundation.** Monorepo git root with `backend/`; deps installed in the backend; Prisma schema and migrations in `backend/prisma/` with the generated client gitignored and regenerated on install/build; boilerplate removed; global `ValidationPipe`, CORS, shutdown hooks, port via `ConfigService`; Swagger at `/api/docs` with bearer auth registered; `GET /health` (`SELECT 1`, 503 when the DB is down) with unit tests; `DIRECT_URL` optional in env validation; both READMEs written. `build`, `test` and `lint` pass; `/health` verified green against Supabase.
-- [ ] **Task 2: Auth** - register, login, JWT guard, `@CurrentUser()` decorator <- **next**
+- [x] **Task 2: Auth.** `POST /auth/register`, `POST /auth/login`, `GET /auth/me`. argon2id behind a swappable `PasswordHasher`; `@nestjs/jwt` with a hand-rolled `JwtAuthGuard` registered as `APP_GUARD`, so every route is protected unless marked `@Public()`; `@CurrentUser()` returns `{ id, email }` from the verified token; 7-day tokens, no refresh yet; same 401 for unknown email and wrong password; 409 on duplicate email; 5 req/min per IP on the two auth routes only; `passwordHash` never selected. Node pinned to 24. 31 unit tests + 8 e2e pass.
+- [ ] **Task 3: Exercises** - CRUD for user-owned exercises plus the default library, and a seed of ~30 common lifts <- **next**
 
 ### Notes carried forward
 - NestJS 12 is ESM-only, so Jest runs via `node --experimental-vm-modules` and `jest.config.ts` maps `.js` specifiers back to `.ts` for the generated Prisma client.
 - TypeScript 6 requires an explicit `rootDir`: it is `.` in `tsconfig.json` (for ts-jest) and `./src` in `tsconfig.build.json` (so `dist/` stays flat for `node dist/main`).
 - Repo is local only; the GitHub remote is not set up yet.
+- Auth conventions for every later task: take the user from `@CurrentUser()`, add `@ApiBearerAuth('bearer')` to protected routes, and do not add `@Public()` to anything that touches user data.
+- Throttler storage is in-memory, so the rate limit is per instance. Needs Redis if we ever run more than one Render instance.
