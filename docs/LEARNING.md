@@ -589,3 +589,207 @@ and Dependabot or Renovate.
 **Interview questions:**
 - `npm ci` vs `npm install` — why does CI use the former?
 - Why group minor and patch dependency updates but not majors?
+
+## Task 5 — Splits
+
+### Nested resources, and verifying the whole chain in the query
+
+A split day is only reachable through its split, and an entry only through its
+day: `/splits/:splitId/days/:dayId/exercises/:entryId`. That means three
+things have to be true before a write — the entry is on that day, the day is
+in that split, and the split belongs to the caller — and the tempting way to
+check them is to fetch the entry, compare `entry.splitDayId` to `dayId`, fetch
+the day, compare its `splitId`, and so on. That version has a bug waiting in
+it: every one of those comparisons is an `if` somebody can forget, and a
+missing one means "update by id" silently edits a row the caller does not own.
+
+So the chain is expressed as relation filters inside one query instead:
+
+```ts
+where: {
+  id: entryId,
+  splitDayId: dayId,
+  splitDay: { splitId, split: { userId } },
+}
+```
+
+Prisma turns the nested relation filters into joins, so Postgres returns the
+row only if the whole chain holds. There is no moment where the row has been
+fetched but not yet authorised, and there is no second `if` to forget. The
+three helpers at the bottom of `SplitsService` (`assertSplitOrFail`,
+`assertDayOrFail`, `assertEntryOrFail`) are the only authorisation code in
+the feature.
+
+The failure is always a **404**, never a 403 — the same rule as exercises: a
+403 would confirm the id exists. The interesting case is that a real day id of
+*your own* split, requested under a different split of yours, is also a 404.
+That is not an ownership failure, it is a chain failure, and collapsing both
+into "not found" keeps the client contract simple.
+
+**Spring Boot:** the equivalent is a derived query like
+`findByIdAndSplitDay_Split_User_Id(...)`, or a `@Query` with the joins spelled
+out — the point is identical: put the constraint in the query, not in a
+service-layer `if`.
+
+**Files:** `src/splits/splits.service.ts`,
+`src/splits/split-days.controller.ts`,
+`src/splits/split-day-exercises.controller.ts`
+
+**Interview questions:**
+- Why is a nested relation filter safer than fetching and then comparing?
+- Why is a mismatched chain a 404 rather than a 400 or a 403?
+
+### Why there is no "replace the whole split" endpoint
+
+The convenient API would have been `PUT /splits/:id` taking the whole tree,
+with the server diffing it. The reason it does not exist is in the data model:
+`WorkoutSession.splitDayId` is `onDelete: SetNull`, which is what lets history
+outlive the plan. A replace-all would delete and re-create the `SplitDay`
+rows, and every past session that pointed at "Push A" would quietly have its
+link set to null — a plan edit silently damaging history.
+
+So day and entry ids have to be **stable across edits**, and the API is
+granular: add a day, rename a day, delete a day, reorder days. `PATCH
+/splits/:id` renames the split and nothing else. The cost is more endpoints;
+the benefit is that an id, once handed to a client, keeps meaning the same
+thing.
+
+That is the general lesson: when plan and history are separate, the plan's
+identifiers are part of its contract with history, not an implementation
+detail. Task 6 will go one step further and snapshot the day's *name* onto the
+session row, so a finished workout can still say "Push A" after the day is
+deleted and the link really is null.
+
+**Interview questions:**
+- What breaks if `PUT /splits/:id` re-creates the day rows?
+- When is a replace-all endpoint actually fine? (When nothing else references
+  the children by id.)
+
+### The server owns ordering
+
+Clients never send `orderIndex`. It is not a property on any DTO, so
+`forbidNonWhitelisted` turns an attempt into a 400 rather than an ignored
+field. New days and entries **append** at `max + 1`, read with an `aggregate`
+that returns `_max.orderIndex` and `_count` together — so the append position
+and the "is this the 15th day?" limit check are one round trip.
+
+Reordering is a separate endpoint that takes the **full ordered list of ids**
+and requires it to be an exact permutation of the children currently there:
+no missing, extra or duplicate ids, or 400. Three things fall out of that one
+rule:
+
+- The rewrite to `0..n-1` cannot leave a gap or a collision, because every
+  position is being written.
+- It is an **authorisation** check as much as a validation one. The updates
+  run as `update({ where: { id } })`, which on its own would happily write a
+  row from someone else's split — but an id that is not in the current child
+  set never reaches that line.
+- A stale client (one that did not see a day get deleted) gets a clear 400
+  instead of writing a half-correct order.
+
+All the rewrites go in one `$transaction`. There is deliberately **no unique
+constraint on (parent, orderIndex)**: a reorder passes through intermediate
+states where two rows share an index, so the constraint would reject a
+perfectly legal reorder unless every statement were ordered by hand or the
+constraint were deferred. The schema says so in a comment next to the index.
+
+The accepted cost is a benign race: two simultaneous appends can read the same
+`max`. Two rows then share a position until the next reorder — a cosmetic tie
+in a sort, not corruption.
+
+**Interview questions:**
+- Why does a unique index on (parent, position) fight with reordering?
+- Why is "send the whole order" better than "move item X to position 3"?
+
+### Transactions: where they are, and where they are not
+
+Three different levels of atomicity show up in this task, which makes it a
+good place to notice that "wrap it in a transaction" is not one decision:
+
+1. **`POST /splits` (the nested create).** One Prisma nested `create` writes
+   the split, its days and all their entries. Prisma runs nested writes in a
+   single transaction, so no explicit `$transaction` is needed — either the
+   whole PPL exists or none of it does. The e2e suite proves it by sending a
+   tree whose second day names a nonexistent exercise, then checking that no
+   split was created.
+2. **Reorder.** An array-form `$transaction` of independent `update` calls.
+   The array form (rather than the interactive callback) is right precisely
+   because none of the updates needs another's result.
+3. **The validation reads.** Deliberately *outside* the transaction: the limit
+   counts and the exercise-visibility check are the ones whose failure has to
+   become a 409 or a 404, and keeping reads out keeps the write window short.
+   The cost is a named race — an exercise archived in the millisecond between
+   the check and the insert — whose worst outcome is one plan entry pointing
+   at an archived exercise. That is cheaper than holding a transaction open
+   across every validation query.
+
+**Spring Boot:** `@Transactional` on the service method is the equivalent of
+(2); Prisma's nested write is closer to a JPA cascade on a `@OneToMany` with
+`CascadeType.PERSIST`, where the single `save` is what the transaction wraps.
+
+**Interview questions:**
+- When does the array form of `$transaction` beat the interactive one?
+- Which checks belong inside a transaction, and which are better outside?
+
+### Rep ranges, and where a cross-field rule lives
+
+`targetReps Int` became `targetRepsMin` and `targetRepsMax`. That is a
+domain-modelling choice, not a convenience: real programmes are written
+"3 × 8–12", and a single number forces the user to lie about what the plan
+says. Equal min and max still expresses a fixed target, so nothing was lost —
+and because `SplitDayExercise` was empty, the migration could drop and re-add
+the column instead of backfilling.
+
+The rule `min <= max` is a **cross-field** rule, and it ended up in two places
+for a reason worth being able to defend:
+
+- **A custom class-validator constraint (`@AtLeast('targetRepsMin')`) on the
+  DTO.** `POST /splits` can carry a tree of entries three levels deep, and the
+  `ValidationPipe` reports every bad range in that tree in one 400, with the
+  path to each (`days.1.exercises.1.targetRepsMax`). A service check would
+  have to re-walk the tree and would report only the first failure. The
+  validator returns `true` when either side is not a number, so it does not
+  pile a third confusing error on top of the `@IsInt`/`@Min` errors that have
+  already fired.
+- **An explicit check in `SplitsService.updateEntry`.** A PATCH may send only
+  `targetRepsMin`, and the value it has to be compared against is in the
+  database. No DTO can see that, so the service merges the body over the
+  stored row and checks the result. `targetRepsMin: 20` against a stored 6–8
+  is a 400 even though 20 is a perfectly valid number on its own.
+
+The general shape: **a DTO validates the request, a service validates the
+resulting state.** When a rule spans both, it needs both.
+
+**Spring Boot:** the DTO half is a custom `ConstraintValidator`; the service
+half is the ordinary business-rule check you would write in the service
+anyway.
+
+**Files:** `src/splits/validation/at-least.decorator.ts`,
+`src/splits/dto/create-split-day-exercise.dto.ts`,
+`src/splits/splits.service.ts`
+
+**Interview questions:**
+- Why can't a DTO enforce every invariant on a PATCH?
+- Why does `@AtLeast` pass when the other field is a string?
+
+### Bounded lists, and `satisfies` for Prisma selects
+
+The split endpoints skip pagination, and the justification is the same as for
+exercises: the lists are bounded *because the service enforces the bound* — 20
+splits per user, 14 days per split, 20 exercises per day. `GET /splits`
+returns a `dayCount` from a `_count` aggregate rather than the tree, so the
+list stays small no matter how big the splits get.
+
+One TypeScript detail worth knowing: the reusable Prisma selects use
+`satisfies Prisma.SplitSelect` rather than `as const`. Plain object inference
+widens the nested `orderBy: { orderIndex: 'asc' }` to `string`, which Prisma's
+`SortOrder` rejects; `as const` keeps the literal but checks nothing about the
+shape. `satisfies` keeps the literal type *and* type-checks the object against
+the real select, so a renamed column is a compile error in `split-select.ts`
+rather than a runtime surprise.
+
+**Files:** `src/splits/split-select.ts`
+
+**Interview questions:**
+- `as const` vs `satisfies` — when does each one help?
+- What makes a list endpoint genuinely safe to leave unpaginated?
