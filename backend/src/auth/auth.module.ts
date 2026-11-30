@@ -6,8 +6,12 @@ import { UsersModule } from '../users/users.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { LoginLockoutGuard } from './guards/login-lockout.guard';
 import { Argon2Hasher } from './hashing/argon2-hasher';
 import { PasswordHasher } from './hashing/password-hasher';
+import { JWT_ALGORITHM, JWT_AUDIENCE, JWT_ISSUER } from './jwt.constants';
+import { LoginAttemptStore } from './lockout/login-attempt-store';
+import { MemoryLoginAttemptStore } from './lockout/memory-login-attempt-store';
 
 @Module({
   imports: [
@@ -28,6 +32,17 @@ import { PasswordHasher } from './hashing/password-hasher';
             'JWT_EXPIRES_IN',
             '7d',
           ) as JwtSignOptions['expiresIn'],
+          algorithm: JWT_ALGORITHM,
+          issuer: JWT_ISSUER,
+          audience: JWT_AUDIENCE,
+        },
+        // Applied by JwtService.verifyAsync, which is what JwtAuthGuard
+        // calls. A token with a different iss/aud, or signed with any other
+        // algorithm, fails verification and becomes a 401.
+        verifyOptions: {
+          algorithms: [JWT_ALGORITHM],
+          issuer: JWT_ISSUER,
+          audience: JWT_AUDIENCE,
         },
       }),
     }),
@@ -39,6 +54,10 @@ import { PasswordHasher } from './hashing/password-hasher';
     // implementation. Swapping in a BcryptHasher means changing this line
     // and nothing else.
     { provide: PasswordHasher, useClass: Argon2Hasher },
+    // Same seam as PasswordHasher: the abstract class is the token, so
+    // swapping to a Redis-backed store later touches only this line.
+    { provide: LoginAttemptStore, useClass: MemoryLoginAttemptStore },
+    LoginLockoutGuard,
     // APP_GUARD makes JwtAuthGuard apply to every route in the app, so a new
     // endpoint is protected by default and has to opt out with @Public().
     { provide: APP_GUARD, useClass: JwtAuthGuard },

@@ -3,6 +3,7 @@ import { Reflector } from '@nestjs/core';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import { IS_PUBLIC_KEY } from '../../common/decorators/public.decorator';
+import { JWT_ALGORITHM, JWT_AUDIENCE, JWT_ISSUER } from '../jwt.constants';
 import type { AuthenticatedRequest } from '../types/authenticated-request';
 import { JwtAuthGuard } from './jwt-auth.guard';
 
@@ -37,9 +38,22 @@ describe('JwtAuthGuard', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       imports: [
+        // Mirrors auth.module.ts: the iss/aud/alg pinning is the thing
+        // several of the tests below are about, so it must not be dropped
+        // here or they would pass against a guard that checks nothing.
         JwtModule.register({
           secret: TEST_SECRET,
-          signOptions: { expiresIn: '7d' },
+          signOptions: {
+            expiresIn: '7d',
+            algorithm: JWT_ALGORITHM,
+            issuer: JWT_ISSUER,
+            audience: JWT_AUDIENCE,
+          },
+          verifyOptions: {
+            algorithms: [JWT_ALGORITHM],
+            issuer: JWT_ISSUER,
+            audience: JWT_AUDIENCE,
+          },
         }),
       ],
       providers: [JwtAuthGuard],
@@ -167,6 +181,95 @@ describe('JwtAuthGuard', () => {
 
       await expect(guard.canActivate(context)).rejects.toThrow();
       expect(request.user).toBeUndefined();
+    });
+  });
+
+  describe('issuer, audience and algorithm pinning', () => {
+    beforeEach(() => setPublic(false));
+
+    /** Signs with the right secret but whatever claims we hand it. */
+    async function signWith(options: {
+      issuer?: string;
+      audience?: string;
+    }): Promise<string> {
+      const signer = new JwtService({ secret: TEST_SECRET });
+      return signer.signAsync(
+        { sub: 'user-1', email: 'lifter@example.com' },
+        { algorithm: JWT_ALGORITHM, ...options },
+      );
+    }
+
+    it('rejects a correctly signed token issued by something else', async () => {
+      const token = await signWith({
+        issuer: 'some-other-service',
+        audience: JWT_AUDIENCE,
+      });
+      const { context } = createContext({ authorization: `Bearer ${token}` });
+
+      await expect(guard.canActivate(context)).rejects.toThrow(
+        'Invalid or expired token',
+      );
+    });
+
+    it('rejects a correctly signed token meant for a different audience', async () => {
+      const token = await signWith({
+        issuer: JWT_ISSUER,
+        audience: 'liftlog-admin',
+      });
+      const { context } = createContext({ authorization: `Bearer ${token}` });
+
+      await expect(guard.canActivate(context)).rejects.toThrow(
+        'Invalid or expired token',
+      );
+    });
+
+    it('rejects a token with no iss/aud claims at all', async () => {
+      const token = await signWith({});
+      const { context } = createContext({ authorization: `Bearer ${token}` });
+
+      await expect(guard.canActivate(context)).rejects.toThrow(
+        'Invalid or expired token',
+      );
+    });
+
+    it('accepts a token with both claims correct', async () => {
+      const token = await signWith({
+        issuer: JWT_ISSUER,
+        audience: JWT_AUDIENCE,
+      });
+      const { context, request } = createContext({
+        authorization: `Bearer ${token}`,
+      });
+
+      await expect(guard.canActivate(context)).resolves.toBe(true);
+      expect(request.user).toEqual({
+        id: 'user-1',
+        email: 'lifter@example.com',
+      });
+    });
+
+    it('rejects an unsigned "alg: none" token', async () => {
+      // Hand-built, because no sane library will sign one for you: the
+      // header claims no algorithm and the signature is empty. Verifying
+      // without an algorithms allowlist is what makes this work elsewhere.
+      const header = Buffer.from(
+        JSON.stringify({ alg: 'none', typ: 'JWT' }),
+      ).toString('base64url');
+      const payload = Buffer.from(
+        JSON.stringify({
+          sub: 'attacker',
+          email: 'attacker@example.com',
+          iss: JWT_ISSUER,
+          aud: JWT_AUDIENCE,
+        }),
+      ).toString('base64url');
+      const { context } = createContext({
+        authorization: `Bearer ${header}.${payload}.`,
+      });
+
+      await expect(guard.canActivate(context)).rejects.toThrow(
+        'Invalid or expired token',
+      );
     });
   });
 });
