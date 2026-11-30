@@ -160,6 +160,60 @@ describe('AllExceptionsFilter', () => {
     ]);
   });
 
+  describe('the optional details field', () => {
+    it('passes an explicit details object through on a client error', () => {
+      const { host, body } = createHost('/sessions');
+
+      filter.catch(
+        new ConflictException({
+          message: 'You already have a session in progress.',
+          details: { activeSessionId: 'abc', startedAt: '2026-11-30T17:00Z' },
+        }),
+        host,
+      );
+
+      expect(body()).toMatchObject({
+        statusCode: 409,
+        message: 'You already have a session in progress.',
+        details: { activeSessionId: 'abc', startedAt: '2026-11-30T17:00Z' },
+      });
+    });
+
+    it('omits the key entirely when a service did not opt in', () => {
+      const { host, body } = createHost('/sessions');
+
+      filter.catch(new NotFoundException('Session not found'), host);
+
+      expect(body()).not.toHaveProperty('details');
+    });
+
+    it('never carries details out of a 5xx', () => {
+      const { host, body } = createHost('/sessions');
+
+      filter.catch(
+        new InternalServerErrorException({
+          message: 'connection string: postgres://user:pw@host',
+          details: { query: 'SELECT * FROM "User"' },
+        }),
+        host,
+      );
+
+      expect(body().message).toBe('Internal server error');
+      expect(body()).not.toHaveProperty('details');
+    });
+
+    it('ignores a details value that is not a plain object', () => {
+      const { host, body } = createHost('/sessions');
+
+      filter.catch(
+        new ConflictException({ message: 'nope', details: ['a', 'b'] }),
+        host,
+      );
+
+      expect(body()).not.toHaveProperty('details');
+    });
+  });
+
   it('logs a client error at warn, not error', () => {
     const { host } = createHost();
 

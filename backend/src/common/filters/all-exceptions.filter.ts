@@ -17,6 +17,17 @@ export interface ErrorResponseBody {
   path: string;
   timestamp: string;
   requestId: string;
+  /**
+   * Optional machine-readable extras for the few errors where the client has
+   * to *do* something with the conflict rather than just show a message.
+   *
+   * Only an explicit `details` object on a client-error HttpException's
+   * response is passed through, and only for a status below 500 - so nothing
+   * leaks by accident, and a service has to opt in. The one user today is
+   * "you already have a session in progress", which carries that session's
+   * id so the app can offer Resume or Discard.
+   */
+  details?: Record<string, unknown>;
 }
 
 const GENERIC_MESSAGE = 'Internal server error';
@@ -89,7 +100,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const request = http.getRequest<Request & { id?: string }>();
     const response = http.getResponse<Response>();
 
-    const { status, message } = this.classify(exception);
+    const { status, message, details } = this.classify(exception);
 
     const body: ErrorResponseBody = {
       statusCode: status,
@@ -100,6 +111,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       // req.id is set by pino-http's genReqId. The fallback keeps the field
       // non-empty if the filter ever runs outside that middleware (tests).
       requestId: request.id ?? resolveRequestId(undefined),
+      ...(details ? { details } : {}),
     };
 
     if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
@@ -124,10 +136,15 @@ export class AllExceptionsFilter implements ExceptionFilter {
   private classify(exception: unknown): {
     status: number;
     message: string | string[];
+    details?: Record<string, unknown>;
   } {
     if (exception instanceof HttpException) {
       const status = exception.getStatus();
-      return { status, message: extractMessage(exception, status) };
+      return {
+        status,
+        message: extractMessage(exception, status),
+        details: extractDetails(exception, status),
+      };
     }
 
     if (isPrismaKnownError(exception)) {
@@ -172,4 +189,34 @@ function extractMessage(
     if (Array.isArray(message)) return message.map(String);
   }
   return exception.message;
+}
+
+/**
+ * Pulls an opt-in `details` object off a client-error exception's response.
+ * 5xx is excluded for the same reason its message is replaced: nothing from
+ * an unexpected failure should reach the client.
+ */
+function extractDetails(
+  exception: HttpException,
+  status: number,
+): Record<string, unknown> | undefined {
+  if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
+    return undefined;
+  }
+
+  const response = exception.getResponse();
+  if (typeof response !== 'object' || response === null) {
+    return undefined;
+  }
+
+  const { details } = response as { details?: unknown };
+  if (
+    typeof details !== 'object' ||
+    details === null ||
+    Array.isArray(details)
+  ) {
+    return undefined;
+  }
+
+  return details as Record<string, unknown>;
 }
