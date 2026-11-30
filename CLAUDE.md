@@ -88,5 +88,10 @@ FitnessTracker/          ← git root (monorepo)
 ```
 
 ## Current status
-- [x] NestJS scaffold, Prisma schema, init migration applied to Supabase, ConfigModule + env validation, PrismaService (done in an earlier session, still uncommitted)
-- [ ] Task 1 cleanup + finish (see TASK-01 prompt)
+- [x] **Task 1: Backend foundation.** Monorepo git root with `backend/`; deps installed in the backend; Prisma schema and migrations in `backend/prisma/` with the generated client gitignored and regenerated on install/build; boilerplate removed; global `ValidationPipe`, CORS, shutdown hooks, port via `ConfigService`; Swagger at `/api/docs` with bearer auth registered; `GET /health` (`SELECT 1`, 503 when the DB is down) with unit tests; `DIRECT_URL` optional in env validation; both READMEs written. `build`, `test` and `lint` pass; `/health` verified green against Supabase.
+- [ ] **Task 2: Auth** - register, login, JWT guard, `@CurrentUser()` decorator <- **next**
+
+### Notes carried forward
+- NestJS 12 is ESM-only, so Jest runs via `node --experimental-vm-modules` and `jest.config.ts` maps `.js` specifiers back to `.ts` for the generated Prisma client.
+- TypeScript 6 requires an explicit `rootDir`: it is `.` in `tsconfig.json` (for ts-jest) and `./src` in `tsconfig.build.json` (so `dist/` stays flat for `node dist/main`).
+- Repo is local only; the GitHub remote is not set up yet.
