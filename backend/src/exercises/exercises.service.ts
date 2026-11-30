@@ -187,6 +187,45 @@ export class ExercisesService {
   }
 
   /**
+   * "Can these exercises be put into a plan?" - the check SplitsService runs
+   * before attaching exercises to a split day.
+   *
+   * Two rules in one query: the exercise must be visible to the caller
+   * (default library or their own) and it must not be archived. Archived is
+   * excluded here even though `findOne` allows it, because the two have
+   * different jobs: history has to render a retired lift's name, but nothing
+   * should be *scheduled* for next Tuesday.
+   *
+   * Takes an array and does a single `findMany`, so the one-shot
+   * `POST /splits` validates a whole PPL in one round trip instead of one
+   * per exercise. A missing or invisible id is a 404 with the same message
+   * as a nonexistent one, so the response cannot be used to discover that
+   * somebody else's exercise id is real.
+   */
+  async assertUsableInPlan(
+    userId: string,
+    exerciseIds: readonly string[],
+  ): Promise<void> {
+    const unique = [...new Set(exerciseIds)];
+    if (unique.length === 0) {
+      return;
+    }
+
+    const found = await this.prisma.exercise.findMany({
+      where: {
+        id: { in: unique },
+        archivedAt: null,
+        OR: [{ userId: null }, { userId }],
+      },
+      select: { id: true },
+    });
+
+    if (found.length !== unique.length) {
+      throw new NotFoundException('Exercise not found');
+    }
+  }
+
+  /**
    * One place for "can this user see this row at all", used by every
    * single-item path. Returns the row including `userId` and `archivedAt`,
    * because the callers need both to decide between 403, 404 and success.

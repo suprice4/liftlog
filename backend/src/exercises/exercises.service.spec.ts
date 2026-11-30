@@ -422,4 +422,45 @@ describe('ExercisesService', () => {
       expect(setLog.count).not.toHaveBeenCalled();
     });
   });
+  describe('assertUsableInPlan', () => {
+    it('asks for all the ids at once, visible and not archived', async () => {
+      exercise.findMany.mockResolvedValue([
+        { id: EXERCISE_ID },
+        { id: defaultRow.id },
+      ]);
+
+      await service.assertUsableInPlan(USER_ID, [EXERCISE_ID, defaultRow.id]);
+
+      expect(exercise.findMany).toHaveBeenCalledTimes(1);
+      expect(exercise.findMany.mock.calls[0][0].where).toEqual({
+        id: { in: [EXERCISE_ID, defaultRow.id] },
+        archivedAt: null,
+        OR: [{ userId: null }, { userId: USER_ID }],
+      });
+    });
+
+    it('de-duplicates before querying, so the same lift on two days is one id', async () => {
+      exercise.findMany.mockResolvedValue([{ id: EXERCISE_ID }]);
+
+      await service.assertUsableInPlan(USER_ID, [EXERCISE_ID, EXERCISE_ID]);
+
+      expect(exercise.findMany.mock.calls[0][0].where.id).toEqual({
+        in: [EXERCISE_ID],
+      });
+    });
+
+    it('404s when one id is missing, archived or owned by someone else', async () => {
+      exercise.findMany.mockResolvedValue([{ id: EXERCISE_ID }]);
+
+      await expect(
+        service.assertUsableInPlan(USER_ID, [EXERCISE_ID, OTHER_USER_ID]),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('does not query at all for an empty list', async () => {
+      await service.assertUsableInPlan(USER_ID, []);
+
+      expect(exercise.findMany).not.toHaveBeenCalled();
+    });
+  });
 });
