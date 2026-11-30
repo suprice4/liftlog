@@ -9,6 +9,7 @@ import { TimeoutInterceptor } from './common/interceptors/timeout.interceptor';
 import { buildLoggerOptions } from './common/logging/logger.config';
 import { DEFAULT_THROTTLE } from './common/throttle.config';
 import { validate } from './config/env.validation';
+import { ExercisesModule } from './exercises/exercises.module';
 import { HealthModule } from './health/health.module';
 import { PrismaModule } from './prisma/prisma.module';
 
@@ -34,6 +35,7 @@ import { PrismaModule } from './prisma/prisma.module';
     ThrottlerModule.forRoot({ throttlers: [DEFAULT_THROTTLE] }),
     PrismaModule,
     AuthModule,
+    ExercisesModule,
     HealthModule,
   ],
   providers: [
