@@ -1,6 +1,6 @@
 # LiftLog
 
-[![Backend CI](https://github.com/OWNER/FitnessTracker/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/OWNER/FitnessTracker/actions/workflows/backend-ci.yml)
+[![Backend CI](https://github.com/suprice4/FitnessTracker/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/suprice4/FitnessTracker/actions/workflows/backend-ci.yml)
 
 <!--
 Badge URL format:
