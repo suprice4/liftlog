@@ -1,0 +1,32 @@
+version: 2
+
+updates:
+  # Backend npm dependencies. Minor and patch bumps are grouped into a
+  # single PR so routine updates are one review instead of twenty; majors
+  # come separately, because those are the ones that need reading.
+  - package-ecosystem: npm
+    directory: /backend
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      backend-minor-and-patch:
+        patterns: ['*']
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+      include: scope
+
+  # The actions pinned in backend-ci.yml. Easy to forget otherwise, and an
+  # abandoned action version is a supply-chain risk in its own right.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      github-actions:
+        patterns: ['*']
+    commit-message:
+      prefix: chore

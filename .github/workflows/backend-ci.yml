@@ -1,0 +1,54 @@
+name: Backend CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# A second push to the same branch cancels the first run, so a quick
+# follow-up fix does not queue behind the build it replaces.
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build, lint and unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    env:
+      # Dummy values. Nothing in this job connects to a database:
+      # `prisma generate` only reads the URL's shape, and the unit tests mock
+      # Prisma entirely. The e2e suite is deliberately not run here, because
+      # it needs the real Supabase instance - that stays a local/manual step.
+      NODE_ENV: test
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/liftlog?schema=public
+      DIRECT_URL: postgresql://ci:ci@localhost:5432/liftlog?schema=public
+      JWT_SECRET: ci-only-secret-that-is-at-least-32-characters-long
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: backend/.node-version
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      # `npm ci` installs exactly what package-lock.json pins, and fails if
+      # the lockfile and package.json disagree. The postinstall hook already
+      # runs `prisma generate`; it is repeated below so a failure there is
+      # reported as its own step rather than hidden inside the install log.
+      - run: npm ci
+
+      - run: npx prisma generate
+
+      - run: npm run build
+
+      - run: npm run lint
+
+      - run: npm test
