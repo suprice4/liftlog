@@ -12,6 +12,14 @@ export interface CreateUserInput {
  * Prisma throws a P2002 when a unique constraint is violated. We detect it
  * by shape instead of importing Prisma's error class, so this stays easy to
  * mock in unit tests and does not couple us to Prisma runtime internals.
+ *
+ * Task 4 added a central P2002 -> 409 mapping in AllExceptionsFilter, which
+ * means this local handling is no longer *needed*. It stays on purpose:
+ * the filter can only produce a generic "That value is already taken",
+ * because it has no idea which constraint fired, and for the one case a
+ * user actually hits we want the specific wording the register path already
+ * uses. Everywhere else, constraint errors are left to bubble to the filter
+ * - this is the documented exception, not the pattern to copy.
  */
 function isUniqueConstraintError(error: unknown): boolean {
   return (
