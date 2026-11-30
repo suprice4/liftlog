@@ -34,10 +34,21 @@ model Split {
   @@index([userId])
 }
 
+/// Deleting a split or a day cascades the *plan* rows below it, but never
+/// history: WorkoutSession.splitDayId is onDelete: SetNull, so a past session
+/// survives its day being deleted - it just loses the link.
+///
+/// Task 6 (sessions) will therefore snapshot the day's name onto the session
+/// row at start time, so a history screen can still say "Push A" after the
+/// day, or the whole split, is gone.
 model SplitDay {
   id         String @id @default(uuid())
   splitId    String
   name       String
+
+  /// 0-based position inside the split, rewritten by the reorder endpoint.
+  /// No unique constraint on ([splitId, orderIndex]) - see the note on
+  /// SplitDayExercise for why.
   orderIndex Int
 
   split     Split              @relation(fields: [splitId], references: [id], onDelete: Cascade)
@@ -107,11 +118,28 @@ model SplitDayExercise {
   exerciseId String
   orderIndex Int
   targetSets Int
-  targetReps Int
+
+  /// A range rather than a single number, because that is how programmes are
+  /// actually written ("3 x 8-12"). Equal min and max means a fixed target,
+  /// so the single-number case is still expressible. min <= max is enforced
+  /// in the API (a CHECK constraint would need raw SQL Prisma cannot express
+  /// in the schema language).
+  targetRepsMin Int
+  targetRepsMax Int
 
   splitDay SplitDay @relation(fields: [splitDayId], references: [id], onDelete: Cascade)
   exercise Exercise @relation(fields: [exerciseId], references: [id], onDelete: Cascade)
 
+  /// The same exercise twice in one day is a mistake, not a programme. The
+  /// service checks this first so the message is useful; this constraint is
+  /// the backstop that also closes the concurrent-insert race (P2002 -> 409
+  /// via AllExceptionsFilter).
+  @@unique([splitDayId, exerciseId])
+  /// Deliberately NO unique constraint on ([splitDayId, orderIndex]): a
+  /// reorder rewrites several rows inside one transaction and necessarily
+  /// passes through states where two rows share an index, so a unique
+  /// constraint would reject a legitimate reorder unless every update were
+  /// ordered by hand or deferred. Same reasoning for SplitDay.orderIndex.
   @@index([splitDayId])
   @@index([exerciseId])
 }
