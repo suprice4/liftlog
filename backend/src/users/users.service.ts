@@ -59,7 +59,9 @@ export class UsersService {
       // can pass that check at the same time. The unique index in Postgres
       // is what actually guarantees uniqueness, so translate its error.
       if (isUniqueConstraintError(error)) {
-        throw new ConflictException('An account with that email already exists');
+        throw new ConflictException(
+          'An account with that email already exists',
+        );
       }
       throw error;
     }
