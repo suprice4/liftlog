@@ -1,5 +1,6 @@
 import { plainToInstance } from 'class-transformer';
 import {
+  IsBoolean,
   IsEnum,
   IsInt,
   IsNotEmpty,
@@ -59,12 +60,52 @@ class EnvironmentVariables {
   @IsString()
   @IsNotEmpty()
   JWT_EXPIRES_IN: string = '7d';
+
+  /**
+   * Comma-separated list of browser origins allowed to call the API, e.g.
+   * "https://liftlog.example,http://localhost:5173".
+   *
+   * Unset means "allow any origin" in development and "allow none" in
+   * production, so forgetting it on Render fails closed. It has no effect
+   * on the Expo app: React Native is not a browser and sends no preflight.
+   */
+  @IsOptional()
+  @IsString()
+  CORS_ORIGINS?: string;
+
+  /**
+   * Serve Swagger UI at /api/docs. Default true, including in production,
+   * because the live docs are this project's demo. Set it to false to turn
+   * them off without redeploying code.
+   */
+  @IsOptional()
+  @IsBoolean()
+  SWAGGER_ENABLED: boolean = true;
+
+  /**
+   * Maximum Postgres connections in the pg pool behind Prisma.
+   *
+   * Deliberately small: Supabase's pooler has a connection ceiling for the
+   * whole project, and every instance of this API claims DB_POOL_MAX of it.
+   * 5 is plenty for one Render instance - requests are short - and leaves
+   * room for migrations, the Supabase dashboard and a second instance.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  DB_POOL_MAX: number = 5;
 }
 
 export function validate(config: Record<string, unknown>) {
-  const validated = plainToInstance(EnvironmentVariables, config, {
-    enableImplicitConversion: true,
-  });
+  // enableImplicitConversion turns "3000" into 3000 for @IsInt fields. It
+  // does NOT turn "false" into false, and a non-empty string is truthy, so
+  // SWAGGER_ENABLED is coerced by hand before validation would reject it.
+  const validated = plainToInstance(
+    EnvironmentVariables,
+    { ...config, ...coerceBooleans(config) },
+    { enableImplicitConversion: true },
+  );
   const errors = validateSync(validated, {
     validationError: { target: false, value: false },
   });
@@ -72,4 +113,21 @@ export function validate(config: Record<string, unknown>) {
     throw new Error(errors.toString());
   }
   return validated;
+}
+
+const BOOLEAN_KEYS = ['SWAGGER_ENABLED'] as const;
+
+function coerceBooleans(config: Record<string, unknown>) {
+  const coerced: Record<string, boolean> = {};
+  for (const key of BOOLEAN_KEYS) {
+    const raw = config[key];
+    if (typeof raw === 'string') {
+      // Anything other than one of these four words is treated as on, so a
+      // typo cannot silently disable a documented feature.
+      coerced[key] = !['false', '0', 'no', 'off'].includes(
+        raw.trim().toLowerCase(),
+      );
+    }
+  }
+  return coerced;
 }
