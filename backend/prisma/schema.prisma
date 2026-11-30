@@ -42,9 +42,9 @@ model Split {
 /// row at start time, so a history screen can still say "Push A" after the
 /// day, or the whole split, is gone.
 model SplitDay {
-  id         String @id @default(uuid())
-  splitId    String
-  name       String
+  id      String @id @default(uuid())
+  splitId String
+  name    String
 
   /// 0-based position inside the split, rewritten by the reorder endpoint.
   /// No unique constraint on ([splitId, orderIndex]) - see the note on
@@ -144,20 +144,38 @@ model SplitDayExercise {
   @@index([exerciseId])
 }
 
-
+/// History, not plan. A session keeps everything a history screen needs to
+/// render, even after the split it came from is edited or deleted: that is
+/// what `splitName` and `splitDayName` are for. They are *snapshots* taken
+/// once at start time and never refreshed, so renaming "Push" to "Push A"
+/// does not rewrite last month's workouts.
 model WorkoutSession {
-  id         String    @id @default(uuid())
+  id         String  @id @default(uuid())
   userId     String
   splitDayId String? // nullable on purpose: history outlives the plan
-  startedAt  DateTime  @default(now())
-  endedAt    DateTime?
-  notes      String?
+
+  /// Snapshots of the split and day names at the moment the session started.
+  /// Null for a freestyle session (no split day). Kept even when
+  /// `splitDayId` has been nulled out by a deleted day.
+  splitName    String?
+  splitDayName String?
+
+  startedAt DateTime  @default(now())
+  /// Null means "in progress". At most one such row per user, enforced in
+  /// SessionsService - see docs/SECURITY.md for the race this leaves open.
+  endedAt   DateTime?
+  notes     String?
 
   user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   splitDay SplitDay? @relation(fields: [splitDayId], references: [id], onDelete: SetNull)
   setLogs  SetLog[]
 
   @@index([userId, startedAt])
+  /// "Find this user's active session" is the single hottest query in the
+  /// app - the mobile app asks on every launch. Postgres can satisfy it from
+  /// this index alone; `endedAt` is the second column so the scan is a range
+  /// over the nulls for one user.
+  @@index([userId, endedAt])
   @@index([splitDayId])
 }
 
@@ -165,14 +183,35 @@ model SetLog {
   id         String @id @default(uuid())
   sessionId  String
   exerciseId String
-  setNumber  Int
-  weight     Float
-  reps       Int
-  rpe        Float?
+
+  /// 1-based, contiguous per (session, exercise), owned by the server:
+  /// appending is max + 1 and deleting renumbers the rows above it down by
+  /// one. The unique constraint below is what makes that renumbering have to
+  /// run in ascending order - see SessionsService.removeSet.
+  setNumber Int
+
+  /// Always kilograms, everywhere in the API and the database. The mobile app
+  /// converts for users who think in pounds; the server never does.
+  /// `Float` (Postgres `double precision`) rather than Decimal because the
+  /// DTO caps the input at 2 decimal places and these numbers are only ever
+  /// summed for display, never used for money.
+  weight Float
+
+  reps Int
+  rpe  Float?
+
+  /// Warm-ups count as sets for the log but not for volume or working-set
+  /// totals, so the history list can show "4 sets" meaning four real ones.
+  isWarmup  Boolean  @default(false)
+  /// The tiebreak for "which exercise did the user start first", used to
+  /// order the exercises inside a session detail.
+  createdAt DateTime @default(now())
 
   session  WorkoutSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   exercise Exercise       @relation(fields: [exerciseId], references: [id], onDelete: Restrict)
 
+  // No separate index on sessionId: the unique constraint above already has
+  // it as its leading column, so "all sets in this session" uses that index.
   @@unique([sessionId, exerciseId, setNumber])
   @@index([exerciseId])
 }
