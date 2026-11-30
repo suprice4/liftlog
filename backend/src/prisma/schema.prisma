@@ -1,0 +1,110 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  name         String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  splits    Split[]
+  exercises Exercise[]
+  sessions  WorkoutSession[]
+}
+
+model Split {
+  id        String   @id @default(uuid())
+  userId    String
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  days SplitDay[]
+
+  @@index([userId])
+}
+
+model SplitDay {
+  id         String @id @default(uuid())
+  splitId    String
+  name       String
+  orderIndex Int
+
+  split     Split              @relation(fields: [splitId], references: [id], onDelete: Cascade)
+  exercises SplitDayExercise[]
+  sessions  WorkoutSession[]
+
+  @@index([splitId])
+}
+
+model Exercise {
+  id          String   @id @default(uuid())
+  userId      String? // null = default library exercise
+  name        String
+  muscleGroup String?
+  createdAt   DateTime @default(now())
+
+  user         User?              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  splitEntries SplitDayExercise[]
+  setLogs      SetLog[]
+
+  @@unique([userId, name])
+}
+
+model SplitDayExercise {
+  id         String @id @default(uuid())
+  splitDayId String
+  exerciseId String
+  orderIndex Int
+  targetSets Int
+  targetReps Int
+
+  splitDay SplitDay @relation(fields: [splitDayId], references: [id], onDelete: Cascade)
+  exercise Exercise @relation(fields: [exerciseId], references: [id], onDelete: Cascade)
+
+  @@index([splitDayId])
+  @@index([exerciseId])
+}
+
+
+model WorkoutSession {
+  id         String    @id @default(uuid())
+  userId     String
+  splitDayId String? // nullable on purpose: history outlives the plan
+  startedAt  DateTime  @default(now())
+  endedAt    DateTime?
+  notes      String?
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  splitDay SplitDay? @relation(fields: [splitDayId], references: [id], onDelete: SetNull)
+  setLogs  SetLog[]
+
+  @@index([userId, startedAt])
+  @@index([splitDayId])
+}
+
+model SetLog {
+  id         String @id @default(uuid())
+  sessionId  String
+  exerciseId String
+  setNumber  Int
+  weight     Float
+  reps       Int
+  rpe        Float?
+
+  session  WorkoutSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  exercise Exercise       @relation(fields: [exerciseId], references: [id], onDelete: Restrict)
+
+  @@unique([sessionId, exerciseId, setNumber])
+  @@index([exerciseId])
+}
