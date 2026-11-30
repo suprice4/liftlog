@@ -3,6 +3,7 @@ import {
   IsEnum,
   IsInt,
   IsNotEmpty,
+  IsOptional,
   IsString,
   Max,
   Min,
@@ -24,9 +25,19 @@ class EnvironmentVariables {
   @Max(65535)
   PORT: number = 3000;
 
+  /** Runtime connection: Supabase transaction pooler (port 6543). */
   @IsString()
   @IsNotEmpty()
   DATABASE_URL!: string;
+
+  /**
+   * Session pooler (port 5432), used only by the Prisma CLI for migrations.
+   * Optional so the app still boots on Render, where only DATABASE_URL is set.
+   */
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  DIRECT_URL?: string;
 }
 
 export function validate(config: Record<string, unknown>) {

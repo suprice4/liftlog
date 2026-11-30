@@ -13,6 +13,10 @@
     "target": "ES2023",
     "types": ["node", "jest"],
     "sourceMap": true,
+    // TS 6 requires rootDir once a program contains only a subdirectory's
+    // files (which is what ts-jest does per test file). tsconfig.build.json
+    // narrows this to "./src" so dist/ stays flat for "node dist/main".
+    "rootDir": ".",
     "outDir": "./dist",
     "incremental": true,
     "skipLibCheck": true,
