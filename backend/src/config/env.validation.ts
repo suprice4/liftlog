@@ -7,6 +7,7 @@ import {
   IsString,
   Max,
   Min,
+  MinLength,
   validateSync,
 } from 'class-validator';
 
@@ -38,6 +39,26 @@ class EnvironmentVariables {
   @IsString()
   @IsNotEmpty()
   DIRECT_URL?: string;
+
+  /**
+   * Signing key for access tokens. 32 chars is the floor: anything shorter
+   * is brute-forceable, and leaking it lets anyone mint a token for any user.
+   * Generate one with:
+   *   node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+   */
+  @IsString()
+  @MinLength(32)
+  JWT_SECRET!: string;
+
+  /**
+   * Access-token lifetime in the ms/vercel format jsonwebtoken accepts
+   * ("7d", "15m"). Long on purpose: there is no refresh token yet, and
+   * being logged out mid-workout is worse than a long-lived token here.
+   */
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  JWT_EXPIRES_IN: string = '7d';
 }
 
 export function validate(config: Record<string, unknown>) {
