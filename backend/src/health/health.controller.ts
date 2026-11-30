@@ -1,4 +1,5 @@
 import { Controller, Get } from '@nestjs/common';
+import { Public } from '../common/decorators/public.decorator';
 import {
   ApiOkResponse,
   ApiOperation,
@@ -8,6 +9,10 @@ import {
 import { HealthResponseDto } from './dto/health-response.dto';
 import { HealthService } from './health.service';
 
+// Open on purpose: Render's health check and any uptime monitor must be
+// able to call this without a token. The global JWT guard would otherwise
+// 401 it.
+@Public()
 @ApiTags('health')
 @Controller('health')
 export class HealthController {
