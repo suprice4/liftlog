@@ -1,0 +1,94 @@
+# Security
+
+How LiftLog's API defends itself, what each control actually is, and the test
+that proves it works. Paths are relative to `backend/`.
+
+Run the proofs with `npm test` (unit, offline) and `npm run test:e2e` (real
+HTTP against a real Supabase instance).
+
+## Threats and mitigations
+
+| Threat | Mitigation | Where in code | Test that proves it |
+|---|---|---|---|
+| Stolen database dump reveals passwords | argon2id hashing (memory-hard, so GPUs do not help much), behind a `PasswordHasher` seam | `src/auth/hashing/argon2-hasher.ts`, `src/auth/hashing/password-hasher.ts` | `src/auth/auth.service.spec.ts` — asserts the plaintext never reaches Prisma |
+| Password hash leaks through an API response | Explicit Prisma `select` listing the four safe fields; the hash is never fetched, not merely stripped | `src/users/user-select.ts` | `src/users/users.service.spec.ts`; `test/auth.e2e-spec.ts` asserts no response body contains `passwordHash` |
+| Account enumeration via login errors | One `401 Invalid email or password` for both an unknown email and a wrong password | `src/auth/auth.service.ts` (`INVALID_CREDENTIALS`) | `src/auth/auth.service.spec.ts` |
+| Account enumeration via response timing | A failed lookup still verifies against a cached dummy hash, so an unknown email costs the same argon2 work as a known one | `src/auth/auth.service.ts` (`getDummyHash`) | `src/auth/auth.service.spec.ts` — asserts `verify` is called even when no user exists |
+| Account enumeration via the lockout itself | Failures are counted on the attempted email whether or not an account exists | `src/auth/auth.service.ts`, `src/auth/guards/login-lockout.guard.ts` | `src/auth/auth.service.spec.ts`; `test/security.e2e-spec.ts` locks out an address that was never registered |
+| A new endpoint ships unprotected | `JwtAuthGuard` is registered as `APP_GUARD`, so every route needs a token unless it opts out with `@Public()` | `src/auth/auth.module.ts`, `src/auth/guards/jwt-auth.guard.ts` | `src/auth/guards/jwt-auth.guard.spec.ts`; `test/auth.e2e-spec.ts` (`/auth/me` without a token → 401) |
+| Forged or tampered token | HS256 signature verified with the server secret; one generic 401 for every failure mode | `src/auth/guards/jwt-auth.guard.ts` | `src/auth/guards/jwt-auth.guard.spec.ts` — wrong secret, malformed, expired |
+| Algorithm-confusion attack (`alg: none`, RS256-as-HMAC) | `algorithms: ['HS256']` allowlist on verify, `algorithm: 'HS256'` on sign | `src/auth/jwt.constants.ts`, `src/auth/auth.module.ts` | `src/auth/guards/jwt-auth.guard.spec.ts` — rejects a hand-built `alg: none` token |
+| A token minted by another service that shares the secret | Pinned `issuer: liftlog-api` and `audience: liftlog-app`, checked on every verify | `src/auth/jwt.constants.ts`, `src/auth/auth.module.ts` | `src/auth/guards/jwt-auth.guard.spec.ts` — wrong `iss`, wrong `aud`, and missing both |
+| Credential stuffing / brute force from one IP | 100 req/min per IP globally, tightened to 5 req/min on `/auth/register` and `/auth/login` | `src/common/throttle.config.ts`, `src/app.module.ts`, `src/auth/auth.controller.ts` | `test/throttle.e2e-spec.ts` — the 6th register in a minute is a 429 |
+| Distributed brute force against one known account | Per-account lockout: 5 failures in 15 minutes → 429 with `Retry-After` for 15 minutes, even for the correct password; a success resets the counter | `src/auth/lockout/`, `src/auth/guards/login-lockout.guard.ts` | `src/auth/lockout/memory-login-attempt-store.spec.ts`; `src/auth/guards/login-lockout.guard.spec.ts`; `test/security.e2e-spec.ts` |
+| Health check throttled out of existence | `@SkipThrottle()` on `/health`, which Render polls every few seconds | `src/health/health.controller.ts` | `test/throttle.e2e-spec.ts` — 120 consecutive 200s |
+| Mass assignment (a smuggled `userId`, `role`, `isAdmin`) | Global `ValidationPipe` with `whitelist` and `forbidNonWhitelisted`: an unknown property is a 400, not an ignored field | `src/app.module.ts` (`APP_PIPE`) | `test/security.e2e-spec.ts` — a body with `userId` is rejected and the message names it |
+| Clickjacking, MIME sniffing, downgrade to HTTP, missing CSP | helmet: `X-Frame-Options`, `nosniff`, HSTS, a default CSP, and `X-Powered-By` removed | `src/bootstrap.ts` (`applySecurityHeaders`) | `test/security.e2e-spec.ts` — asserts each header |
+| Memory exhaustion via a huge request body | 100kb JSON limit; anything larger is rejected by Express with a 413 before parsing | `src/bootstrap.ts` (`JSON_BODY_LIMIT`) | `test/security.e2e-spec.ts` — a 200kb body → 413 |
+| A hostile website driving the API with a logged-in user's browser | CORS allowlist from `CORS_ORIGINS`; unset means permissive in development and **closed** in production, so a forgotten variable fails safe | `src/bootstrap.ts` (`applyCors`), `src/config/env.validation.ts` | Manual: Swagger UI loads and can call the API |
+| Stack traces, SQL, connection strings and Prisma internals leaking to clients | One global filter: unknown errors become a flat `500 Internal server error`; the real error and stack go to the log only | `src/common/filters/all-exceptions.filter.ts` | `src/common/filters/all-exceptions.filter.spec.ts` — asserts a password inside a connection string never reaches the body |
+| Inconsistent error shapes leaking which layer failed | Every error response is `{ statusCode, error, message, path, timestamp, requestId }`, including errors thrown by guards and 404s for unknown routes | `src/common/filters/all-exceptions.filter.ts`, `src/common/dto/error-response.dto.ts` | `src/common/filters/all-exceptions.filter.spec.ts`; `test/security.e2e-spec.ts` |
+| Database constraint violations surfacing as 500s | Central Prisma mapping: P2002 → 409, P2025 → 404, P2003 → 409; an unmapped `P####` stays a generic 500 | `src/common/filters/all-exceptions.filter.ts` | `src/common/filters/all-exceptions.filter.spec.ts` — one case per code |
+| Secrets and tokens written to logs | pino `redact` on `authorization`, cookies, `set-cookie`, and `password`/`passwordHash`/`token`/`accessToken` at any depth; log serializers pick only id, method, url and status, so bodies are never serialized | `src/common/logging/logger.config.ts` | `src/common/logging/logger.config.spec.ts` — runs a real pino instance and asserts on the emitted bytes |
+| Log forging / header injection via a client-supplied correlation id | `X-Request-Id` is accepted only if it matches `[A-Za-z0-9._:-]{8,128}`; anything else is replaced with a fresh UUID | `src/common/logging/request-id.ts` | `src/common/logging/logger.config.spec.ts` (newline, HTML, wrong length); `test/security.e2e-spec.ts` |
+| An error report with nothing to correlate it to | The same request id appears in the log line, the `X-Request-Id` response header and the error body | `src/common/logging/logger.config.ts`, `src/common/filters/all-exceptions.filter.ts` | `test/security.e2e-spec.ts` — header and body carry the id that was sent |
+| A hung dependency holding a client connection open | 10s timeout interceptor → 503 `Request timed out` | `src/common/interceptors/timeout.interceptor.ts` | Covered by the comment's stated limitation; see Known limitations |
+| Exhausting Supabase's pooled connections | `DB_POOL_MAX` (default 5) passed to `PrismaPg`; validated to 1–50 | `src/prisma/prisma.service.ts`, `src/config/env.validation.ts` | Manual: `/health` stays green under the e2e suite's load |
+| A crash leaving no trace | `unhandledRejection` and `uncaughtException` are logged through pino, then the process exits so the platform replaces it | `src/main.ts` (`installProcessHandlers`) | Manual |
+| Booting with a missing or malformed secret | `class-validator` schema over the whole environment, including `JWT_SECRET` ≥ 32 chars; the app refuses to start otherwise | `src/config/env.validation.ts` | Manual: delete `JWT_SECRET` and `npm run start:dev` fails to boot |
+| Secrets committed to git | `.env` is gitignored; `.env.example` carries placeholders only; CI uses dummy values | `.gitignore`, `.env.example`, `.github/workflows/backend-ci.yml` | Manual: `git check-ignore backend/.env` |
+| A dependency vulnerability sitting unnoticed | Dependabot: weekly npm and GitHub Actions updates, minor/patch grouped | `.github/dependabot.yml` | Dependabot PRs appear on the repo |
+| A regression merged without the suite running | CI on every push and PR to `main`: `npm ci`, `prisma generate`, build, lint, unit tests on Node 24 | `.github/workflows/backend-ci.yml` | The CI badge in the root README |
+
+## Known limitations
+
+These are real gaps. They are listed because a portfolio project that claims
+to be airtight is less believable than one that knows where it is thin.
+
+- **No refresh tokens and no revocation.** Access tokens live for 7 days and
+  there is no deny-list, so a stolen token is valid until it expires. Logging
+  out is purely client-side. This was a deliberate trade: being signed out
+  mid-workout is worse than the exposure, for an app with one user. Refresh
+  tokens are a stretch goal in `CLAUDE.md`.
+- **`/auth/register` reveals whether an email exists.** A duplicate returns
+  409. Login is careful not to leak this, so register undoes some of that
+  work. The alternative — always returning 201 and sending a confirmation
+  email — needs email infrastructure the project does not have. Accepted
+  knowingly; it is the standard trade-off most consumer apps make.
+- **The per-IP throttler and the per-account lockout are in-memory.** Both
+  are per instance, so two Render instances double the effective allowance,
+  and both are wiped by a restart or a redeploy — which hands an attacker a
+  clean slate. `LoginAttemptStore` exists as a seam precisely so a Redis
+  implementation is a one-line change in `auth.module.ts`.
+- **No email verification and no password reset.** Anyone can register under
+  an address they do not own, and a forgotten password means a lost account.
+  Both need an email provider.
+- **The request timeout does not cancel the work.** The interceptor frees the
+  client at 10s, but a slow Postgres query keeps running and keeps holding
+  its pooled connection. Proper cancellation needs `statement_timeout` on
+  the database side.
+- **No account lockout notification, and no audit log.** Failed logins are
+  logged as warnings and nothing more; there is no record a user could review.
+- **Rate limits key on IP.** Behind Render's proxy that means
+  `X-Forwarded-For` with one trusted hop (`trust proxy` is enabled only in
+  production). A client on a shared NAT shares a budget with its neighbours,
+  and IPv6 clients can rotate addresses cheaply.
+- **Swagger is public in production.** Deliberate — the live docs are this
+  project's demo — but it does hand an attacker a complete map of the API.
+  `SWAGGER_ENABLED=false` turns it off without a code change.
+- **No request signing or certificate pinning on the mobile side**, so a user
+  who installs a hostile root CA on their own device can read their own
+  traffic. Out of scope.
+- **Resource ownership checks are per-feature.** The global guard proves
+  *who* you are, not *what* you may touch. Every query is scoped to the
+  authenticated user by convention (`CLAUDE.md`), and from Task 5 onward each
+  new resource gets an e2e test proving another user gets a 404 — but that is
+  a convention backed by tests, not something the framework enforces.
+
+## Not yet in the repo
+
+For honesty about what the table above covers: exercises (Task 3 in the
+roadmap) are **not** in the codebase at the time of writing, so the
+"404-not-403 for another user's resource" and "idempotent seed" protections
+have no code or test to point at yet. They are conventions recorded in
+`CLAUDE.md` for the tasks that build those features.

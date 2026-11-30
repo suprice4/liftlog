@@ -63,6 +63,9 @@ missing or malformed one fails the process instead of surfacing later.
 | `DIRECT_URL` | no | Migrations only: Supabase session pooler, port 5432. The Prisma CLI needs it; the running app does not, so Render can omit it |
 | `JWT_SECRET` | **yes** | Access-token signing key, 32 chars minimum. Generate with `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"` |
 | `JWT_EXPIRES_IN` | no (`7d`) | Access-token lifetime |
+| `CORS_ORIGINS` | no | Comma-separated browser origins allowed to call the API. Unset = allow any origin in development, none in production. No effect on the Expo app: React Native sends no CORS preflight |
+| `SWAGGER_ENABLED` | no (`true`) | Serve Swagger UI at `/api/docs`. On in production too, deliberately; `false` turns it off |
+| `DB_POOL_MAX` | no (`5`) | Max Postgres connections this instance holds. Supabase's pooler caps connections per project, so keep it small |
 
 ## Layout
 
@@ -73,13 +76,21 @@ backend/
 │   └── migrations/             applied SQL migrations, committed
 ├── prisma.config.ts            Prisma 7 config (schema path, DIRECT_URL)
 ├── src/
-│   ├── main.ts                 bootstrap: validation, CORS, Swagger, port
-│   ├── app.module.ts           root module
+│   ├── main.ts                 bootstrap: logger, shutdown, crash handlers
+│   ├── bootstrap.ts            configureApp(): helmet, body limit, CORS, Swagger
+│   ├── app.module.ts           root module; global pipe, filter, interceptor, guards
 │   ├── config/env.validation.ts
-│   ├── common/decorators/      @Public()
+│   ├── common/
+│   │   ├── decorators/         @Public()
+│   │   ├── dto/                ErrorResponseDto (the one error shape)
+│   │   ├── filters/            AllExceptionsFilter (+ Prisma error mapping)
+│   │   ├── interceptors/       TimeoutInterceptor (10s -> 503)
+│   │   ├── logging/            pino config, redaction, request ids
+│   │   └── throttle.config.ts  rate-limit buckets
 │   ├── prisma/                 PrismaModule + PrismaService (Nest wiring)
 │   ├── users/                  UsersService, the only place user rows are read
-│   ├── auth/                   register / login / me, JWT guard, @CurrentUser()
+│   ├── auth/                   register / login / me, JWT guard, @CurrentUser(),
+│   │                           per-account login lockout
 │   └── health/                 GET /health
 └── test/                       e2e specs
 ```
@@ -96,3 +107,22 @@ backend/
 - Controllers stay thin; services hold the logic and get unit tests with
   Prisma mocked.
 - New env vars go into `.env.example` **and** `env.validation.ts`.
+- Errors are never caught per-service for Prisma constraint violations:
+  `AllExceptionsFilter` maps P2002 → 409, P2025 → 404, P2003 → 409 centrally.
+- Every error response has the same shape, including a `requestId` that also
+  comes back as the `X-Request-Id` header and appears in the matching log line.
+
+See [../docs/SECURITY.md](../docs/SECURITY.md) for every protection and its
+test, and [../docs/LEARNING.md](../docs/LEARNING.md) for the concepts behind
+each task.
+
+## Logs
+
+Pretty single lines in development, JSON in production, silent under test.
+A request produces one line with method, route, status and duration; bodies
+are never logged, and `authorization`, cookies and any
+`password`/`passwordHash`/`token`/`accessToken` field are redacted.
+
+```
+[12:08:33.492] DEBUG: GET /health 200 89ms {"req":{"id":"58097ee7-...","method":"GET","url":"/health"},"requestId":"58097ee7-...","res":{"statusCode":200}}
+```

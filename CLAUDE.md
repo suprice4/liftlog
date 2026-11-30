@@ -55,15 +55,16 @@ FitnessTracker/          ← git root (monorepo)
 **Key principle:** plan and history are separate. Editing or deleting a split must never change past sessions. That's why `WorkoutSession.splitDayId` is `SetNull` and `SetLog.exercise` is `Restrict`.
 
 ## Phase 1 roadmap
-1. Backend foundation ← **current**
+1. Backend foundation
 2. Auth: register, login, JWT guard, `@CurrentUser()` decorator
 3. Exercises: CRUD (user-owned plus default library) and a seed of ~30 common lifts
-4. Splits: create a split, add/reorder days, add/reorder exercises on a day
-5. Sessions: start from a split day, log/edit/delete sets, finish
-6. "Last time" endpoint: most recent completed sets for an exercise, for this user
-7. Deploy the backend to Render and test everything in Swagger
-8. Expo app (iOS-first, Expo Go on iPhone X): login, split list, active workout screen with last-time inline, history
-9. Android test pass on a borrowed phone, then fix what breaks
+4. Security & reliability hardening: rate limits, lockout, helmet, error filter, logging, CI, docs
+5. Splits: create a split, add/reorder days, add/reorder exercises on a day ← **next**
+6. Sessions: start from a split day, log/edit/delete sets, finish
+7. "Last time" endpoint: most recent completed sets for an exercise, for this user
+8. Deploy the backend to Render and test everything in Swagger
+9. Expo app (iOS-first, Expo Go on iPhone X): login, split list, active workout screen with last-time inline, history
+10. Android test pass on a borrowed phone, then fix what breaks
 
 ## Rules for Claude Code
 - **One task at a time.** Finish it, verify it, then stop and give me the wrap-up below. Don't start the next task until I say so.
@@ -75,6 +76,11 @@ FitnessTracker/          ← git root (monorepo)
 - Run `npm run build`, `npm test` and `npm run lint` in `backend/` before saying a task is done.
 - If something in the plan looks wrong, tell me instead of silently working around it.
 - If you need my input (credentials, a product decision), ask, and keep working on everything else in the meantime.
+- **Bounds on every input.** Every numeric field has explicit min/max (weight 0-1000, reps 1-100, RPE 1-10 in 0.5 steps, orderIndex 0-999), and every string has a `@MaxLength`. No unbounded input reaches the database.
+- **Paginate every list endpoint** (`limit` default 20, max 100; `cursor` or `offset`), unless it is a small bounded list like exercises or a split's days. Say which it is, and why, in the commit message.
+- **Every new resource gets an e2e test proving another user gets a 404** (not a 403: a 403 confirms the row exists).
+- **Every task updates `docs/SECURITY.md`** (if it adds or changes a protection) **and `docs/LEARNING.md`** (always: one section per task).
+- Let Prisma constraint errors bubble. `AllExceptionsFilter` maps P2002 → 409, P2025 → 404 and P2003 → 409 centrally; do not add per-service try/catch for them.
 
 ## Wrap-up format (end of every task)
 ```
@@ -90,11 +96,16 @@ FitnessTracker/          ← git root (monorepo)
 ## Current status
 - [x] **Task 1: Backend foundation.** Monorepo git root with `backend/`; deps installed in the backend; Prisma schema and migrations in `backend/prisma/` with the generated client gitignored and regenerated on install/build; boilerplate removed; global `ValidationPipe`, CORS, shutdown hooks, port via `ConfigService`; Swagger at `/api/docs` with bearer auth registered; `GET /health` (`SELECT 1`, 503 when the DB is down) with unit tests; `DIRECT_URL` optional in env validation; both READMEs written. `build`, `test` and `lint` pass; `/health` verified green against Supabase.
 - [x] **Task 2: Auth.** `POST /auth/register`, `POST /auth/login`, `GET /auth/me`. argon2id behind a swappable `PasswordHasher`; `@nestjs/jwt` with a hand-rolled `JwtAuthGuard` registered as `APP_GUARD`, so every route is protected unless marked `@Public()`; `@CurrentUser()` returns `{ id, email }` from the verified token; 7-day tokens, no refresh yet; same 401 for unknown email and wrong password; 409 on duplicate email; 5 req/min per IP on the two auth routes only; `passwordHash` never selected. Node pinned to 24. 31 unit tests + 8 e2e pass.
-- [ ] **Task 3: Exercises** - CRUD for user-owned exercises plus the default library, and a seed of ~30 common lifts <- **next**
+- [ ] **Task 3: Exercises** - CRUD for user-owned exercises plus the default library, and a seed of ~30 common lifts. **Not in the repo:** no `src/exercises/`, no seed, no commit. Task 4 was done without it; this still needs building.
+- [x] **Task 4: Security & reliability hardening.** Global 100/min per-IP throttle (5/min on the auth routes, `@SkipThrottle()` on `/health`); per-account login lockout (5 failures / 15 min -> 429 + `Retry-After`, keyed on the attempted email whether or not it exists) behind a `LoginAttemptStore` seam; helmet with the relaxed CSP scoped to `/api/docs`; 100kb JSON body limit; `CORS_ORIGINS` allowlist that fails closed in production; `SWAGGER_ENABLED` flag; one global exception filter with the `{ statusCode, error, message, path, timestamp, requestId }` shape and central Prisma mapping (P2002/P2025/P2003); `nestjs-pino` with request ids, redaction and one line per request; 10s timeout interceptor; `DB_POOL_MAX`; crash handlers; JWT pinned to HS256 + `iss`/`aud`; GitHub Actions CI + Dependabot; `docs/SECURITY.md` and `docs/LEARNING.md`. 76 unit tests + 26 e2e pass.
+- [ ] **Task 5: Splits** - create a split, add/reorder days, add/reorder exercises on a day <- **next** (Task 3 still outstanding)
 
 ### Notes carried forward
 - NestJS 12 is ESM-only, so Jest runs via `node --experimental-vm-modules` and `jest.config.ts` maps `.js` specifiers back to `.ts` for the generated Prisma client.
 - TypeScript 6 requires an explicit `rootDir`: it is `.` in `tsconfig.json` (for ts-jest) and `./src` in `tsconfig.build.json` (so `dist/` stays flat for `node dist/main`).
 - Repo is local only; the GitHub remote is not set up yet.
 - Auth conventions for every later task: take the user from `@CurrentUser()`, add `@ApiBearerAuth('bearer')` to protected routes, and do not add `@Public()` to anything that touches user data.
-- Throttler storage is in-memory, so the rate limit is per instance. Needs Redis if we ever run more than one Render instance.
+- Throttler storage is in-memory, so the rate limit is per instance. Needs Redis if we ever run more than one Render instance. The same is true of `MemoryLoginAttemptStore`.
+- Express-level setup (helmet, body limit, CORS, Swagger) lives in `src/bootstrap.ts` as `configureApp()`, and the `ValidationPipe`, exception filter and timeout interceptor are `APP_PIPE`/`APP_FILTER`/`APP_INTERCEPTOR` providers in `app.module.ts`. e2e specs call `configureApp()` so they exercise the real configuration; never re-declare the pipe in a test.
+- `ThrottlerGuard` is registered as `{ provide: APP_GUARD, useExisting: ThrottlerGuard }` so an e2e test can override it by its own token. `security.e2e-spec.ts` depends on that to test the per-account lockout without the per-IP limit answering first.
+- The badge in the root README has `OWNER` as a placeholder; replace it with the GitHub username once the remote exists.
