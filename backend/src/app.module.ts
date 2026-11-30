@@ -12,6 +12,7 @@ import { validate } from './config/env.validation';
 import { ExercisesModule } from './exercises/exercises.module';
 import { HealthModule } from './health/health.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { SplitsModule } from './splits/splits.module';
 
 @Module({
   imports: [
@@ -36,6 +37,7 @@ import { PrismaModule } from './prisma/prisma.module';
     PrismaModule,
     AuthModule,
     ExercisesModule,
+    SplitsModule,
     HealthModule,
   ],
   providers: [
