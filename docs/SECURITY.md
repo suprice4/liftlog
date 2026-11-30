@@ -38,6 +38,14 @@ HTTP against a real Supabase instance).
 | Booting with a missing or malformed secret | `class-validator` schema over the whole environment, including `JWT_SECRET` ≥ 32 chars; the app refuses to start otherwise | `src/config/env.validation.ts` | Manual: delete `JWT_SECRET` and `npm run start:dev` fails to boot |
 | Secrets committed to git | `.env` is gitignored; `.env.example` carries placeholders only; CI uses dummy values | `.gitignore`, `.env.example`, `.github/workflows/backend-ci.yml` | Manual: `git check-ignore backend/.env` |
 | A dependency vulnerability sitting unnoticed | Dependabot: weekly npm and GitHub Actions updates, minor/patch grouped | `.github/dependabot.yml` | Dependabot PRs appear on the repo |
+| Reading, editing or deleting another user's exercise | Every query carries the visibility rule `OR: [{ userId: null }, { userId }]`, and `userId` comes from the verified token, never the body. A row that is not visible simply is not in the result set | `src/exercises/exercises.service.ts` (`findVisibleOrFail`, `list`) | `src/exercises/exercises.service.spec.ts`; `test/exercises.e2e-spec.ts` — two real users |
+| Probing for valid ids via the status code | Another user's exercise returns **404, not 403**, so the response never confirms that an id exists. 403 is used only for the default library, which every user can already see | `src/exercises/exercises.service.ts` | `test/exercises.e2e-spec.ts` — user B gets 404 on `GET`, `PATCH` and `DELETE` of user A's exercise |
+| One user vandalising the shared exercise library | Default-library rows (`userId = null`) are read-only for everyone: `PATCH`/`DELETE` return 403, and `create` always writes the caller's `userId`, so no request can add to or alter the library | `src/exercises/exercises.service.ts` | `src/exercises/exercises.service.spec.ts`; `test/exercises.e2e-spec.ts` |
+| Losing workout history by deleting an exercise | `SetLog.exercise` is `onDelete: Restrict`, and the service archives instead of deleting when any set references the exercise, removing it from split days in the same transaction | `prisma/schema.prisma`, `src/exercises/exercises.service.ts` (`remove`) | `src/exercises/exercises.service.spec.ts` — archive-with-history and hard-delete-without |
+| Unbounded list response | The exercises list is exempt from pagination as a bounded list, and the bound is enforced: max 200 non-archived custom exercises per user, so the worst case is 235 rows. The 201st returns 409 | `src/exercises/exercises.service.ts` (`MAX_CUSTOM_EXERCISES`) | `src/exercises/exercises.service.spec.ts` — 409 at the limit, allowed at limit−1 |
+| Unbounded or malformed input reaching the database | Name trimmed and bounded to 2–60 chars, `search` bounded to 50, muscle group and equipment are Postgres enums validated by `@IsEnum`, and `ParseUUIDPipe` rejects a malformed id before any query | `src/exercises/dto/`, `src/exercises/exercises.controller.ts`, `prisma/schema.prisma` | `test/exercises.e2e-spec.ts` — 400 on a short name, an unknown enum value and a non-UUID id |
+| Duplicate or near-duplicate exercise names in one picker | Names are unique per user case- and whitespace-insensitively, across the user's own non-archived exercises and the default library | `src/exercises/exercises.service.ts` (`assertNameAvailable`) | `src/exercises/exercises.service.spec.ts`; `test/exercises.e2e-spec.ts` — `"barbell bench press"` → 409 |
+| A re-run of the seed duplicating or clobbering the library | Idempotent seed: a hardcoded UUID per default exercise, upserted by `id`. `@@unique([userId, name])` cannot do this job because Postgres treats `NULL` userIds as distinct | `prisma/seed.ts` | Manual: `npm run db:seed` three times, still 35 rows |
 | A regression merged without the suite running | CI on every push and PR to `main`: `npm ci`, `prisma generate`, build, lint, unit tests on Node 24 | `.github/workflows/backend-ci.yml` | The CI badge in the root README |
 
 ## Known limitations
@@ -81,14 +89,13 @@ to be airtight is less believable than one that knows where it is thin.
   traffic. Out of scope.
 - **Resource ownership checks are per-feature.** The global guard proves
   *who* you are, not *what* you may touch. Every query is scoped to the
-  authenticated user by convention (`CLAUDE.md`), and from Task 5 onward each
-  new resource gets an e2e test proving another user gets a 404 — but that is
-  a convention backed by tests, not something the framework enforces.
-
-## Not yet in the repo
-
-For honesty about what the table above covers: exercises (Task 3 in the
-roadmap) are **not** in the codebase at the time of writing, so the
-"404-not-403 for another user's resource" and "idempotent seed" protections
-have no code or test to point at yet. They are conventions recorded in
-`CLAUDE.md` for the tasks that build those features.
+  authenticated user by convention (`CLAUDE.md`), and each resource gets an
+  e2e test proving another user gets a 404 — but that is a convention backed
+  by tests, not something the framework enforces. Exercises centralise it in
+  one `findVisibleOrFail` helper; later resources should do the same.
+- **Exercise name uniqueness has a race.** The case-insensitive check is a
+  `findFirst` followed by an `insert`, so two simultaneous creates can both
+  pass it. `@@unique([userId, name])` only catches the exactly-equal case; a
+  case-insensitive constraint needs a functional unique index on
+  `lower(name)`, which Prisma's schema language cannot express. The cost of
+  losing the race is one duplicate row in one user's own list.

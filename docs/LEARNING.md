@@ -196,8 +196,185 @@ memory and anything that bypasses Jackson can expose it.
 
 ## Task 3 — Exercises
 
-Not implemented yet. This section gets filled in when the exercises CRUD and
-the default-library seed land.
+### Shared rows with no owner, and the visibility rule
+
+`Exercise.userId` is nullable: `null` means "default library", visible to
+everyone and editable by nobody. Every read path carries the same `where`
+fragment — `OR: [{ userId: null }, { userId }]` — which *is* the authorization
+rule. A row that fails it is not forbidden, it is simply absent from the
+result, which is why the single-item lookups can return 404 without having to
+reason about whether a 403 would leak something.
+
+**Spring Boot:** a `@Query` with `WHERE e.userId IS NULL OR e.userId = :userId`,
+or Spring Security's `@PostAuthorize`/`@PreFilter`. The difference is where the
+check lives: doing it in the `where` clause means the forbidden row never
+loads, so there is nothing to forget to filter afterwards.
+
+**Files:** `src/exercises/exercises.service.ts`, `prisma/schema.prisma`
+
+**Interview questions:**
+- How do you model rows that belong to everyone and to nobody?
+- Why filter in the query rather than fetch and then check?
+
+### 404 vs 403, and why the difference matters
+
+Another user's exercise → **404**. A default-library exercise → **403**. That
+is not inconsistency: a 403 says "this exists and you may not touch it", which
+is information. It is only safe to say when the caller already knows the row
+exists — and every user can see the whole default library. For a row the
+caller should not know about at all, the honest answer is "no such thing".
+
+**Files:** `src/exercises/exercises.service.ts` (`findVisibleOrFail`, `update`,
+`remove`), `test/exercises.e2e-spec.ts`
+
+**Interview questions:**
+- When is a 403 a security bug?
+- You return 404 for another user's resource. How do you keep that from
+  becoming a 404 for a *bug* you can never debug? (The request id and the
+  warn-level log line from Task 4.)
+
+### Prisma enums, and why not free text
+
+`MuscleGroup` and `Equipment` become real Postgres enum types. The database
+rejects an invalid value even if something bypasses the API, `@IsEnum` rejects
+it at the edge with a 400, and Swagger renders a dropdown. Free text would let
+"Shoulders" and "SHOULDERS" silently split a filter in two.
+
+Worth knowing how Prisma generates them: not as TypeScript `enum`s but as
+`const` objects plus a union type (`export const MuscleGroup = {...} as const`).
+That is what lets `@IsEnum(MuscleGroup)` work — a TypeScript `type` has no
+runtime value to validate against.
+
+**Spring Boot:** a Java `enum` with `@Enumerated(EnumType.STRING)`, plus
+Hibernate's enum type or a converter. Same trade-off: a DB-level enum is safer
+but every new value is a migration.
+
+**Files:** `prisma/schema.prisma`, `src/exercises/dto/create-exercise.dto.ts`
+
+**Interview questions:**
+- Postgres enum vs a lookup table vs a check constraint — what do you give up
+  with each? (An enum needs a migration to add a value; a lookup table lets
+  users add their own but needs a join.)
+- Why can a TypeScript type not be used as a validator?
+
+### Soft delete where history demands it
+
+Deleting an exercise someone has logged sets against would destroy the record
+of what they lifted. So `DELETE /exercises/:id` branches:
+
+- any `SetLog` references it → set `archivedAt` **and** delete its
+  `SplitDayExercise` rows, in one transaction. It leaves the plan; the history
+  keeps it.
+- otherwise → hard delete, and the `onDelete: Cascade` on `SplitDayExercise`
+  cleans up the plan rows.
+
+Both return 204, because from the client's point of view the exercise is gone
+either way. Archived rows are hidden from the list but still readable by id,
+because a history screen has to render the name.
+
+The transaction matters: half of this — removed from the plan but still active,
+or archived but still scheduled — would be worse than neither.
+
+**Spring Boot:** Hibernate's `@SQLDelete` + `@Where`, or a `deleted` flag with
+`@FilterDef`. Prisma has no soft-delete feature, so it is an explicit column
+and an explicit filter — more typing, but nothing hidden.
+
+**Files:** `src/exercises/exercises.service.ts` (`remove`),
+`prisma/schema.prisma`
+
+**Interview questions:**
+- Soft delete vs hard delete — how do you decide?
+- Why is `SetLog.exercise` `onDelete: Restrict` rather than `Cascade` or
+  `SetNull`? (Cascade would delete the history; SetNull would leave a set with
+  no exercise. Restrict makes the database refuse the mistake.)
+- What breaks if the archive and the split-day cleanup are not atomic?
+
+### Case-insensitive uniqueness, and a race worth naming
+
+A user must not end up with "Deadlift" and "deadlift" in the same picker, and
+must not shadow a default. The check uses Prisma's
+`{ equals: name, mode: 'insensitive' }` against the user's own non-archived
+rows plus the library.
+
+Be able to explain the hole: this is a read followed by a write, so two
+simultaneous creates can both pass. `@@unique([userId, name])` only catches the
+byte-identical case. A real fix is a functional unique index on `lower(name)`,
+which Prisma's schema language cannot express — it would be raw SQL in a
+migration. Accepted for now; the blast radius is one duplicate row in one
+user's own list.
+
+**Spring Boot:** the same pattern, and the same race. The usual fix is a DB
+unique index on a normalized column plus catching the constraint violation.
+
+**Files:** `src/exercises/exercises.service.ts` (`assertNameAvailable`)
+
+**Interview questions:**
+- Why is a uniqueness check in application code not actually a guarantee?
+- How would you make this one airtight?
+
+### Enforcing the bound that justifies skipping pagination
+
+`CLAUDE.md` says every list endpoint is paginated unless it is small and
+bounded. Exercises claim the exemption — so the bound has to be real:
+`MAX_CUSTOM_EXERCISES = 200` non-archived per user, with the 201st returning
+409. Without that, "bounded" is a hope, and the exemption is how an endpoint
+quietly starts returning ten thousand rows.
+
+Archived exercises deliberately do not count: they are not in the list the cap
+exists to bound, and a lifter who has retired lifts over years should not be
+locked out of adding new ones.
+
+**Files:** `src/exercises/exercises.service.ts`,
+`src/exercises/dto/list-exercises-query.dto.ts`
+
+**Interview questions:**
+- When is it acceptable not to paginate?
+- How do you keep a "bounded" collection actually bounded?
+
+### Idempotent seeding, and why the ids are hardcoded
+
+The seed has to be safe to run on every deploy. The obvious key is the name,
+and the schema even has `@@unique([userId, name])` — but it does not work
+here, and the reason is a genuinely good interview answer:
+
+1. In SQL `NULL` is never equal to `NULL`, so a unique index on
+   `(userId, name)` does **not** stop two default exercises called "Deadlift".
+   Postgres considers those rows distinct.
+2. Prisma refuses to `upsert` on a compound unique key containing a nullable
+   column, precisely because of (1).
+
+So the stable identity has to be the primary key: 35 UUIDs generated once and
+now permanent. They also make the data portable — a `SetLog` created locally
+still points at the right exercise after the seed runs on Render.
+
+**Spring Boot:** a Flyway `V__seed.sql` with `INSERT ... ON CONFLICT DO
+UPDATE`, or `data.sql`. Same idea; Flyway additionally refuses to re-run a
+versioned migration at all.
+
+**Files:** `prisma/seed.ts`, `prisma.config.ts`
+
+**Interview questions:**
+- What does idempotent mean for a migration or a seed, and why does it matter?
+- Why does `NULL != NULL` break the obvious unique constraint here?
+- Why run the seed through `tsx` rather than `ts-node`? (The generated Prisma
+  client imports its own files with `.js` specifiers while the files on disk
+  are `.ts` — the same mismatch `jest.config.ts` works around with
+  `moduleNameMapper`. tsx resolves it; ts-node does not.)
+
+### Mapped types for DTOs
+
+`UpdateExerciseDto extends PartialType(CreateExerciseDto)` re-declares every
+property as optional while keeping the validators and the Swagger metadata, so
+the name bounds live in exactly one place.
+
+**Spring Boot:** no direct equivalent — you would write a second DTO or use
+JSON Merge Patch. Nest's `PartialType`/`PickType`/`OmitType` rewrite the
+class's validation metadata at runtime.
+
+**Files:** `src/exercises/dto/update-exercise.dto.ts`
+
+**Interview questions:**
+- How do you avoid duplicating validation rules between create and update?
 
 ---
 

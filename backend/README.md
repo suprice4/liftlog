@@ -25,6 +25,20 @@ npm run start:dev
 
 `POST /auth/login` returns a fresh token the same way. Tokens last 7 days.
 
+## Trying exercises in Swagger
+
+With a token authorized (above):
+
+1. `GET /exercises` → 35 default-library exercises, `isCustom: false`.
+2. `GET /exercises?muscleGroup=CHEST` → the chest lifts only.
+3. `POST /exercises` with `{"name": "Pec Deck", "muscleGroup": "CHEST", "equipment": "MACHINE"}` → 201, `isCustom: true`.
+4. `POST /exercises` with `{"name": "barbell bench press", ...}` → 409: names are unique per user, case-insensitively, across the library and your own.
+5. `DELETE /exercises/{id}` on your Pec Deck → 204.
+
+Default-library exercises (`userId = null`) are read-only: `PATCH` and
+`DELETE` return 403. Another user'"'"'s exercise returns 404, not 403, so the
+response cannot be used to discover that an id exists.
+
 The generated Prisma client is written to `src/generated/prisma` and is
 gitignored: `postinstall` and `build` regenerate it, so Render gets a client
 without it being committed.
@@ -45,6 +59,7 @@ without it being committed.
 | `npm run prisma:status` | Show whether the database matches `prisma/migrations` |
 | `npm run prisma:migrate` | Create and apply a new migration (dev) |
 | `npm run prisma:generate` | Regenerate the Prisma client |
+| `npm run db:seed` | Seed the default exercise library; idempotent, safe to re-run |
 
 Jest runs through `node --experimental-vm-modules` because NestJS 12 ships
 ESM only.
@@ -72,7 +87,8 @@ missing or malformed one fails the process instead of surfacing later.
 ```
 backend/
 ├── prisma/
-│   ├── schema.prisma           models; generates into src/generated/prisma
+│   ├── schema.prisma           models and enums; generates into src/generated/prisma
+│   ├── seed.ts                 default exercise library (35 rows), idempotent
 │   └── migrations/             applied SQL migrations, committed
 ├── prisma.config.ts            Prisma 7 config (schema path, DIRECT_URL)
 ├── src/
@@ -91,6 +107,7 @@ backend/
 │   ├── users/                  UsersService, the only place user rows are read
 │   ├── auth/                   register / login / me, JWT guard, @CurrentUser(),
 │   │                           per-account login lockout
+│   ├── exercises/              default library + custom exercises, archive-on-delete
 │   └── health/                 GET /health
 └── test/                       e2e specs
 ```
