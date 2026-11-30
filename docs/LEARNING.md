@@ -793,3 +793,182 @@ rather than a runtime surprise.
 **Interview questions:**
 - `as const` vs `satisfies` — when does each one help?
 - What makes a list endpoint genuinely safe to leave unpaginated?
+
+## Task 6 — Sessions
+
+### Snapshots vs references
+
+A `WorkoutSession` points at the `SplitDay` it came from, *and* stores a copy
+of that day's name and its split's name. Storing both looks like duplication,
+and in a normalised schema it is — deliberately.
+
+The reference answers "what was I supposed to do today": it is live, so an
+active session shows the plan as it is right now, and it is nulled out
+(`onDelete: SetNull`) if the day is deleted. The snapshot answers "what did I
+do on the 12th": it is written once, at start time, and never touched again.
+Those are different questions, and only one of them can be answered by a join.
+
+The rule of thumb: **a reference is for the present, a snapshot is for the
+past.** Anything a history screen has to render after the source row changes
+has to be copied at the time the event happened. Invoices work this way too —
+they store the price charged, not a foreign key to a price that moves.
+
+The giveaway that we needed this was already in the Task 5 schema comment: the
+foreign key was `SetNull` rather than `Cascade`, so history survived — but it
+survived with a hole in it, showing nothing where "Push" should have been.
+
+**Files:** `prisma/schema.prisma` (`WorkoutSession`),
+`src/sessions/sessions.service.ts` (`create`),
+`test/sessions.e2e-spec.ts` ("history outliving the plan")
+
+**Interview questions:**
+- Why keep both `splitDayId` and `splitDayName` on the same row?
+- When is denormalisation the correct answer rather than a shortcut?
+
+### Cursor pagination, and why offset is wrong here
+
+Workout history is the first list in this app that really grows, so it is the
+first one paginated. It uses a **cursor** (keyset) rather than `offset`.
+
+Offset pagination asks Postgres to find and discard rows:
+`ORDER BY "startedAt" DESC OFFSET 200 LIMIT 20` has to walk 220 rows to return
+20. The cost grows with the page number — page 50 is slower than page 1, for
+the same amount of data returned. Keyset pagination asks a different question:
+
+```sql
+WHERE "userId" = $1
+  AND ("startedAt" < $2 OR ("startedAt" = $2 AND "id" < $3))
+ORDER BY "startedAt" DESC, "id" DESC
+LIMIT 21
+```
+
+That is an index range scan starting exactly where the last page stopped, so
+every page costs the same.
+
+The bigger reason is correctness. This list is newest-first and the user keeps
+adding to the front of it: finish a workout between page 1 and page 2 and every
+row shifts down by one, so with `OFFSET 20` the client sees the last row of
+page 1 again at the top of page 2. A cursor is a *position in the data*, not a
+count of rows skipped, so an insert at the front cannot shift it.
+
+Two implementation details that are easy to get wrong:
+
+1. **The tiebreak is not optional.** `startedAt` is not unique — the e2e suite
+   creates sessions in the same millisecond — so the cursor carries `id` as
+   well, the `ORDER BY` ends in `id DESC`, and the predicate's second branch
+   handles the equal-timestamp case. Without that, a row at a page boundary can
+   be skipped or repeated.
+2. **`take: limit + 1`.** Fetching one extra row is how the endpoint knows
+   whether a next page exists, without a second `COUNT(*)` over the whole
+   history. The extra row is dropped and `nextCursor` is null exactly when it
+   was not there.
+
+The cursor is base64 of `startedAt|id`. The base64 is not security — it decodes
+in one line — it is a signal that the token is opaque, so the sort key can
+change later without breaking a client that stored one. And because it is
+client-supplied input that lands in a `where`, it is validated like any other:
+both halves parsed and checked, 400 otherwise.
+
+**Files:** `src/sessions/session-select.ts` (`encodeSessionCursor`,
+`decodeSessionCursor`, `cursorWhere`), `src/sessions/sessions.service.ts`
+(`list`)
+
+**Interview questions:**
+- Why can offset pagination show the same row twice?
+- What has to be true of the columns in a cursor?
+
+### Renumbering under a unique constraint
+
+`SetLog` has `@@unique([sessionId, exerciseId, setNumber])` and `setNumber` is
+contiguous and 1-based, so deleting set 2 of 3 has to pull set 3 down to 2.
+
+Postgres checks a unique constraint **per statement**, not at the end of the
+transaction (it is not `DEFERRABLE`, and Prisma cannot declare it so). So the
+order of those updates is a correctness requirement, not a style choice:
+
+- delete 2, then `3 -> 2`: at every point the set `{1, 2}` is unique. Fine.
+- try it highest-first on a *shift up* — `2 -> 3` while a row 3 still exists —
+  and the statement fails.
+
+Ascending order is what keeps every intermediate state legal here, because each
+row moves down into a slot that was vacated a statement earlier. Hence the
+single `$transaction` with the delete first and the updates in ascending
+`setNumber` order.
+
+This is the same family of problem as the split reorder, solved the opposite
+way: there, the fix was to have **no** unique constraint on `(parent,
+orderIndex)`, because a reorder genuinely passes through colliding states. Here
+the constraint is worth keeping — a duplicate `setNumber` would be a corrupted
+log, not a cosmetic glitch — so the writes are ordered to respect it.
+
+**Files:** `src/sessions/sessions.service.ts` (`removeSet`),
+`src/sessions/sessions.service.spec.ts` ("renumbers the later sets down by
+one, in ascending order")
+
+**Interview questions:**
+- Why does the order of updates inside one transaction matter at all?
+- When would you drop a unique constraint instead of ordering the writes?
+
+### One canonical unit
+
+Every weight in the API and the database is **kilograms**. There is no `unit`
+column and no conversion anywhere on the server.
+
+The alternative — storing the number the user typed plus the unit they typed it
+in — means every single read has to convert before it can compare, sum or
+chart, and one forgotten conversion silently adds 2.2x to a volume total. Worse,
+the bug is invisible in tests written by someone who only uses one unit.
+
+So the conversion lives at exactly one boundary: the mobile app, on display and
+on input. The server's job is to be the thing everyone agrees on. `Float`
+(Postgres `double precision`) is fine for this because the DTO caps input at two
+decimals and these numbers are only summed for display — if they were money,
+`Decimal` would be the right call.
+
+The discipline that makes it stick is documentation: the unit is stated in the
+Swagger description of every weight field and at the top of both controllers,
+because an undocumented canonical unit is just a convention waiting to be
+broken.
+
+**Files:** `src/sessions/dto/create-set.dto.ts`,
+`src/sessions/sessions.controller.ts`, `prisma/schema.prisma` (`SetLog.weight`)
+
+**Interview questions:**
+- Why not store the user's preferred unit alongside the value?
+- When would `Decimal` be worth the cost over `Float`?
+
+### Idempotent writes, and what "the same request twice" should mean
+
+`POST /sessions/:id/finish` is not a pure read, but sending it twice has the
+same effect as sending it once: the second call returns 200 and leaves
+`endedAt` exactly as it was.
+
+That matters because the client is a phone in a gym basement. A request that
+times out may well have succeeded, so the app has to be able to retry — and a
+naive `endedAt = now()` would rewrite the workout's duration on every retry,
+turning a 65-minute session into a 3-second one.
+
+The pattern is: **read the current state, and only write if the state is not
+already the desired one.** Not "write and swallow the error" — the check is
+what makes the second call cheap and the result predictable. The same idea in
+HTTP terms is why `PUT` is idempotent and `POST` usually is not; when a `POST`
+*can* be made idempotent, it is worth doing.
+
+Note what is deliberately *not* idempotent: `POST /sessions/:id/sets`. Logging
+the same set twice is a legitimate thing to do — three sets of 60x8 are three
+rows — so the server cannot deduplicate it, and the app has to avoid
+double-tapping. The distinction is whether a repeat is plausibly a real second
+event.
+
+The matching decision on the other side is the 409 from `POST /sessions` while
+a session is active. Rather than silently returning the existing session (which
+would be a different, sneakier kind of idempotency), it fails loudly and puts
+the active session's id in the error body, so the app can ask the user: resume,
+or discard?
+
+**Files:** `src/sessions/sessions.service.ts` (`finish`, `create`),
+`src/common/filters/all-exceptions.filter.ts` (`extractDetails`)
+
+**Interview questions:**
+- Which of our endpoints are idempotent, and why is `POST .../sets` not?
+- Why return a 409 with the active session rather than just returning it?

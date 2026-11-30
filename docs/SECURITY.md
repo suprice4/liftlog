@@ -57,6 +57,20 @@ HTTP against a real Supabase instance).
 | Unbounded or nonsensical plan input | Split name 1-40 trimmed, day name 1-30 trimmed, `targetSets` 1-10, reps 1-100, rep range ordered (`@AtLeast`, plus a merge check on PATCH), reorder arrays capped at 14/20 ids, `ParseUUIDPipe` on every id | `src/splits/dto/`, `src/splits/validation/at-least.decorator.ts` | `src/splits/validation/at-least.decorator.spec.ts`; `test/splits.e2e-spec.ts` |
 | The same exercise twice on one day | Checked in the service for a readable 409, with `@@unique([splitDayId, exerciseId])` as the backstop that also closes the concurrent-insert race (P2002 -> 409 centrally) | `prisma/schema.prisma`, `src/splits/splits.service.ts` (`addEntry`) | `src/splits/splits.service.spec.ts`; `test/splits.e2e-spec.ts` |
 | Losing workout history by editing the plan | There is no whole-split replace: days and entries are edited through granular endpoints, so their ids stay stable. Deleting a day or split cascades the plan only - `WorkoutSession.splitDayId` is `SetNull` | `prisma/schema.prisma`, `src/splits/` (no replace endpoint exists) | `docs/LEARNING.md` (Task 5); `test/splits.e2e-spec.ts` - ids survive a reorder |
+| Editing another user's session or set | Every session route scopes the query to the token's user, and every set route verifies the whole chain inside the query - `{ id, sessionId, session: { userId } }` - so the database returns the row only if the caller owns both. Nothing is fetched and then checked in JavaScript | `src/sessions/sessions.service.ts` (`assertSessionOrFail`, `assertSetOrFail`) | `src/sessions/sessions.service.spec.ts` - asserts each `where` shape; `test/sessions.e2e-spec.ts` - user B gets 404 on all 7 session and set routes using A's real ids |
+| Probing for valid session or set ids via the status code | 404 for everything, never 403 - including a real set id under the wrong `sessionId`, which is a 404 even when both rows belong to the caller | `src/sessions/sessions.service.ts` | `test/sessions.e2e-spec.ts` - "A's set id under A's other session is a 404 too" |
+| Starting a session on someone else's programme | `splitDayId` is resolved through `day -> split -> user` in one query before anything is written, so a foreign day is a 404 rather than a session carrying a stolen split name | `src/sessions/sessions.service.ts` (`findSplitDayOrFail`) | `src/sessions/sessions.service.spec.ts`; `test/sessions.e2e-spec.ts` |
+| Logging sets against an invisible or archived exercise | The same `ExercisesService.assertUsableInPlan` the split endpoints use - visibility rule plus `archivedAt: null`, one `findMany`, 404 on any miss | `src/exercises/exercises.service.ts`, `src/sessions/sessions.service.ts` (`addSet`) | `src/sessions/sessions.service.spec.ts`; `test/sessions.e2e-spec.ts` - a foreign exercise and an archived one both 404 |
+| Unbounded growth inside one session | 20 sets per exercise and 200 sets per session (409 past either), which is what makes "no pagination inside a session" a fact rather than a hope: the worst-case detail response is 200 short rows | `src/sessions/sessions.service.ts` (`MAX_SETS_PER_EXERCISE`, `MAX_SETS_PER_SESSION`) | `src/sessions/sessions.service.spec.ts` - 409 at each limit, allowed at limit-1 |
+| Unbounded history responses | `GET /sessions` is cursor-paginated: `limit` defaults to 20 and is capped at 50, and a page is one keyset query with no offset scan | `src/sessions/dto/list-sessions-query.dto.ts`, `src/sessions/sessions.service.ts` (`list`) | `test/sessions.e2e-spec.ts` - 25 sessions paged 20 + 5 |
+| A hand-crafted cursor reaching a Prisma `where` | A cursor is attacker-controlled input: it is base64-decoded, split once, and both halves are validated (parseable date, UUID-shaped id) before they are used. Anything else is a 400, and the string itself is capped at 200 characters | `src/sessions/session-select.ts` (`decodeSessionCursor`) | `src/sessions/sessions.service.spec.ts` - four malformed cursors; `test/sessions.e2e-spec.ts` |
+| Two sessions in progress at once, so sets land on the wrong workout | `POST /sessions` returns 409 while one is unfinished, carrying the active session's id and `startedAt` in `details` so the client can resume or discard rather than guess. Service-enforced - see Known limitations for the race | `src/sessions/sessions.service.ts` (`create`) | `src/sessions/sessions.service.spec.ts`; `test/sessions.e2e-spec.ts` |
+| A retried finish rewriting a workout's duration | `POST /sessions/:id/finish` is idempotent: an already-finished session returns 200 with `endedAt` untouched | `src/sessions/sessions.service.ts` (`finish`) | `src/sessions/sessions.service.spec.ts`; `test/sessions.e2e-spec.ts` - finish twice, same `endedAt` |
+| A client inventing a workout at a time it did not happen | `startedAt`, `endedAt` and `setNumber` are server-assigned and appear on no DTO, so `forbidNonWhitelisted` turns an attempt into a 400 | `src/sessions/dto/` | `test/sessions.e2e-spec.ts` - a body with `setNumber` is a 400 |
+| Unbounded or nonsensical set input | Weight 0-1000 kg with at most 2 decimal places, reps 1-100 integer, RPE an explicit list of 1-10 in 0.5 steps, notes <= 500 characters, `ParseUUIDPipe` on every id | `src/sessions/dto/create-set.dto.ts`, `src/sessions/dto/update-set.dto.ts`, `src/sessions/dto/update-session.dto.ts` | `test/sessions.e2e-spec.ts` - nine rejected set bodies and an over-long note |
+| Losing history when the plan changes | `splitName` and `splitDayName` are snapshotted onto the session at start and never refreshed, so a renamed or deleted day leaves history readable; the foreign key is `SetNull` rather than `Cascade` | `prisma/schema.prisma`, `src/sessions/sessions.service.ts` (`create`) | `test/sessions.e2e-spec.ts` - delete the day, the session still reports `splitDayName: "Push"` with a null `splitDayId` |
+| A half-applied set deletion leaving a duplicate or missing `setNumber` | The delete and the renumbering of the later sets run in one `$transaction`, in **ascending** order so no intermediate state violates `@@unique([sessionId, exerciseId, setNumber])` | `src/sessions/sessions.service.ts` (`removeSet`) | `src/sessions/sessions.service.spec.ts` - asserts the statement order; `test/sessions.e2e-spec.ts` - delete set 2 of 3, the rest become 1, 2 |
+| An internal error detail riding along in the new `details` field | `details` is passed through only when a service puts it on a client-error exception explicitly, and never for a 5xx | `src/common/filters/all-exceptions.filter.ts` (`extractDetails`) | `src/common/filters/all-exceptions.filter.spec.ts` |
 | A regression merged without the suite running | CI on every push and PR to `main`: `npm ci`, `prisma generate`, build, lint, unit tests on Node 24 | `.github/workflows/backend-ci.yml` | The CI badge in the root README |
 
 ## Known limitations
@@ -115,6 +129,31 @@ to be airtight is less believable than one that knows where it is thin.
   service. A `CHECK` constraint would need raw SQL in a migration, which
   Prisma's schema language cannot express, so a direct SQL write could still
   store an inverted range.
+- **"One active session per user" is enforced in the service, not the
+  database.** The natural constraint is a *partial* unique index
+  (`CREATE UNIQUE INDEX ... ON "WorkoutSession"("userId") WHERE "endedAt" IS
+  NULL`), which Prisma's schema language cannot express - adding it by raw SQL
+  would then show up as drift on every `migrate diff`. So two `POST /sessions`
+  requests arriving within the same few milliseconds can both pass the check
+  and create a session. The cost is cosmetic: `GET /sessions/active` and the
+  next `POST` both resolve to the newest one, and the stray session is
+  discardable. Worth revisiting if the app ever gets offline sync, which would
+  make concurrent starts routine rather than accidental.
+- **`setNumber` append has the same benign race as `orderIndex`,** but with a
+  constraint behind it: the max is read in a separate query, so two
+  simultaneous logs of the same lift can compute the same number - and
+  `@@unique([sessionId, exerciseId, setNumber])` then rejects one of them,
+  which `AllExceptionsFilter` turns into a 409. Losing that race costs one
+  retried tap, not a corrupted log.
+- **Volume totals are computed in the API, not in Postgres.** `GET /sessions`
+  pulls four columns from each session's sets and reduces them in JavaScript.
+  That is safe only because a session is capped at 200 sets and a page at 50
+  sessions - 10 000 scalar rows worst case. A `SUM(weight * reps) FILTER
+  (WHERE NOT "isWarmup")` would be faster but needs `$queryRaw`.
+- **Finished sessions stay editable, with no audit trail.** Deliberate -
+  correcting a set after the gym is the normal case - but it does mean there is
+  no record that a number was changed, and no point after which history is
+  frozen.
 - **Exercise name uniqueness has a race.** The case-insensitive check is a
   `findFirst` followed by an `insert`, so two simultaneous creates can both
   pass it. `@@unique([userId, name])` only catches the exactly-equal case; a
