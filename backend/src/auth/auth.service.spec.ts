@@ -4,6 +4,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { UsersService } from '../users/users.service';
 import { AuthService } from './auth.service';
 import { PasswordHasher } from './hashing/password-hasher';
+import { LoginAttemptStore } from './lockout/login-attempt-store';
 
 /**
  * Everything the service talks to is mocked: no database, no argon2, no
@@ -18,6 +19,11 @@ type UsersMock = {
 };
 type HasherMock = { hash: jest.Mock; verify: jest.Mock };
 type JwtMock = { signAsync: jest.Mock };
+type AttemptsMock = {
+  isLocked: jest.Mock;
+  recordFailure: jest.Mock;
+  reset: jest.Mock;
+};
 
 const PLAINTEXT = 'correct horse battery staple';
 const STORED_HASH = '$argon2id$v=19$m=65536,t=3,p=4$fake$hash';
@@ -43,6 +49,7 @@ describe('AuthService', () => {
   let users: UsersMock;
   let hasher: HasherMock;
   let jwt: JwtMock;
+  let attempts: AttemptsMock;
 
   beforeEach(async () => {
     users = {
@@ -52,6 +59,11 @@ describe('AuthService', () => {
     };
     hasher = { hash: jest.fn(), verify: jest.fn() };
     jwt = { signAsync: jest.fn().mockResolvedValue('signed.jwt.token') };
+    attempts = {
+      isLocked: jest.fn().mockResolvedValue(null),
+      recordFailure: jest.fn().mockResolvedValue(undefined),
+      reset: jest.fn().mockResolvedValue(undefined),
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -59,6 +71,7 @@ describe('AuthService', () => {
         { provide: UsersService, useValue: users },
         { provide: PasswordHasher, useValue: hasher },
         { provide: JwtService, useValue: jwt },
+        { provide: LoginAttemptStore, useValue: attempts },
       ],
     }).compile();
 
@@ -241,6 +254,60 @@ describe('AuthService', () => {
       await expect(service.getCurrentUser('deleted-user')).rejects.toThrow(
         UnauthorizedException,
       );
+    });
+  });
+
+  describe('login attempt accounting', () => {
+    it('records a failure for an unknown email, so the lockout cannot be used to probe for accounts', async () => {
+      users.findByEmailWithHash.mockResolvedValue(null);
+      hasher.hash.mockResolvedValue(STORED_HASH);
+      hasher.verify.mockResolvedValue(false);
+
+      await expect(
+        service.login({ email: 'nobody@example.com', password: PLAINTEXT }),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(attempts.recordFailure).toHaveBeenCalledWith('nobody@example.com');
+      expect(attempts.reset).not.toHaveBeenCalled();
+    });
+
+    it('records a failure for a wrong password on a real account', async () => {
+      users.findByEmailWithHash.mockResolvedValue(existingUserRow);
+      hasher.verify.mockResolvedValue(false);
+
+      await expect(
+        service.login({ email: 'lifter@example.com', password: 'wrong' }),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(attempts.recordFailure).toHaveBeenCalledWith('lifter@example.com');
+    });
+
+    it('clears the counter after a successful login', async () => {
+      users.findByEmailWithHash.mockResolvedValue(existingUserRow);
+      hasher.verify.mockResolvedValue(true);
+
+      await service.login({
+        email: 'lifter@example.com',
+        password: PLAINTEXT,
+      });
+
+      expect(attempts.reset).toHaveBeenCalledWith('lifter@example.com');
+      expect(attempts.recordFailure).not.toHaveBeenCalled();
+    });
+
+    it('keys the counter on the normalized email, so casing and padding do not buy extra guesses', async () => {
+      users.findByEmailWithHash.mockResolvedValue(null);
+      hasher.hash.mockResolvedValue(STORED_HASH);
+      hasher.verify.mockResolvedValue(false);
+
+      await expect(
+        service.login({
+          email: '  LIFTER@Example.COM ',
+          password: PLAINTEXT,
+        }),
+      ).rejects.toThrow(UnauthorizedException);
+
+      expect(attempts.recordFailure).toHaveBeenCalledWith('lifter@example.com');
     });
   });
 });

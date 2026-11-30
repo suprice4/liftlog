@@ -5,12 +5,13 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { randomUUID } from 'node:crypto';
-import { SafeUser } from '../users/user-select';
+import { normalizeEmail, SafeUser } from '../users/user-select';
 import { UsersService } from '../users/users.service';
 import { AuthResponseDto } from './dto/auth-response.dto';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import { PasswordHasher } from './hashing/password-hasher';
+import { LoginAttemptStore } from './lockout/login-attempt-store';
 import type { JwtPayload } from './types/jwt-payload';
 
 /** Same text for every login failure, so it can only be written once. */
@@ -24,6 +25,7 @@ export class AuthService {
     private readonly users: UsersService,
     private readonly hasher: PasswordHasher,
     private readonly jwtService: JwtService,
+    private readonly loginAttempts: LoginAttemptStore,
   ) {}
 
   async register(dto: RegisterDto): Promise<AuthResponseDto> {
@@ -44,7 +46,15 @@ export class AuthService {
     return this.buildAuthResponse(user);
   }
 
+  /**
+   * LoginLockoutGuard has already rejected the request if this email is
+   * locked, so by the time we get here the attempt is allowed. Our job is
+   * to tell the store how it went.
+   */
   async login(dto: LoginDto): Promise<AuthResponseDto> {
+    // The same normalization the store key and the lookup use, so "A@b.com"
+    // and "a@b.com " cannot be used to get five extra guesses each.
+    const attemptKey = normalizeEmail(dto.email);
     const user = await this.users.findByEmailWithHash(dto.email);
 
     if (!user) {
@@ -53,6 +63,9 @@ export class AuthService {
       // attacker which emails have accounts, which is the thing the shared
       // error message exists to hide.
       await this.hasher.verify(await this.getDummyHash(), dto.password);
+      // Counted even though no account exists: if only real accounts were
+      // locked, the 429 would reveal which emails are registered.
+      await this.loginAttempts.recordFailure(attemptKey);
       throw new UnauthorizedException(INVALID_CREDENTIALS);
     }
 
@@ -61,8 +74,13 @@ export class AuthService {
       dto.password,
     );
     if (!passwordMatches) {
+      await this.loginAttempts.recordFailure(attemptKey);
       throw new UnauthorizedException(INVALID_CREDENTIALS);
     }
+
+    // A correct password clears the counter, so an honest user who mistypes
+    // four times and then gets it right is not one slip from a lockout.
+    await this.loginAttempts.reset(attemptKey);
 
     return this.buildAuthResponse({
       id: user.id,
