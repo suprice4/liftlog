@@ -47,18 +47,58 @@ model SplitDay {
   @@index([splitId])
 }
 
+/// Enums rather than free text: the mobile app filters on these, and a
+/// typo ("Shoulders" vs "SHOULDERS") would silently split a filter in two.
+/// Postgres gets a real enum type, so the database rejects a bad value even
+/// if something bypasses the API.
+enum MuscleGroup {
+  CHEST
+  BACK
+  SHOULDERS
+  BICEPS
+  TRICEPS
+  FOREARMS
+  QUADS
+  HAMSTRINGS
+  GLUTES
+  CALVES
+  CORE
+  FULL_BODY
+}
+
+enum Equipment {
+  BARBELL
+  DUMBBELL
+  MACHINE
+  CABLE
+  BODYWEIGHT
+  SMITH_MACHINE
+  KETTLEBELL
+  BAND
+  OTHER
+}
+
 model Exercise {
-  id          String   @id @default(uuid())
-  userId      String? // null = default library exercise
-  name        String
-  muscleGroup String?
-  createdAt   DateTime @default(now())
+  id     String  @id @default(uuid())
+  userId String? // null = default library exercise, read-only for everyone
+  name   String
+
+  muscleGroup MuscleGroup
+  equipment   Equipment
+
+  /// Set instead of deleting when a SetLog still references the exercise:
+  /// history must keep its name. Archived exercises are hidden from lists
+  /// but still readable by id, because history screens need to show them.
+  archivedAt DateTime?
+  createdAt  DateTime  @default(now())
 
   user         User?              @relation(fields: [userId], references: [id], onDelete: Cascade)
   splitEntries SplitDayExercise[]
   setLogs      SetLog[]
 
   @@unique([userId, name])
+  // The list endpoint always filters on "mine or default, not archived".
+  @@index([userId, archivedAt])
 }
 
 model SplitDayExercise {
