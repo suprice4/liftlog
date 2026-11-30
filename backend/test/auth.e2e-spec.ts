@@ -1,8 +1,11 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
+import { configureApp } from './../src/bootstrap';
 import { UsersService } from './../src/users/users.service';
 
 /**
@@ -26,16 +29,14 @@ describe('Auth (e2e)', () => {
       imports: [AppModule],
     }).compile();
 
-    app = moduleFixture.createNestApplication();
-    // Mirrors main.ts: createNestApplication does not pick up the global
-    // pipe configured there, so the 400 cases below would otherwise pass.
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        forbidNonWhitelisted: true,
-        transform: true,
-      }),
-    );
+    // The ValidationPipe, exception filter and timeout interceptor are
+    // registered in AppModule, so a TestingModule-built app already has
+    // them. configureApp adds the Express-level setup (helmet, the body
+    // limit, CORS, Swagger) that main.ts would otherwise apply alone.
+    const expressApp =
+      moduleFixture.createNestApplication<NestExpressApplication>();
+    configureApp(expressApp, expressApp.get(ConfigService));
+    app = expressApp;
     await app.init();
 
     users = app.get(UsersService);
