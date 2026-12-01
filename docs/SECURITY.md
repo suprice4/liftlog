@@ -87,7 +87,9 @@ HTTP against a real Supabase instance).
 | Migrations running on an unpredictable schedule against production | `prisma migrate deploy` is deliberately **not** in the Render build command. A build command re-runs on every retry, redeploy and rollback | `render.yaml` (`buildCommand`), `docs/DEPLOY.md` | Inspection: the build command is `npm ci --include=dev && npm run build` |
 | The production signing key leaking from a human's machine | `JWT_SECRET` uses Render's `generateValue: true`: a base64-encoded 256-bit value (44 chars, past the 32-char floor) minted on first deploy, stored encrypted, and never displayed. It is never pasted into a terminal, chat or password manager, and prod tokens cannot be signed with the dev secret | `render.yaml`, `src/config/env.validation.ts` | Manual: the value is not visible in the Render dashboard or any log |
 | The production database password reaching git or a shell history | `DATABASE_URL` is `sync: false` - typed into the Render dashboard, never in the repo. `deploy-prod-db.ts` passes credentials through the child process environment, never as a CLI argument, and prints only host/port/database/user/ref | `render.yaml`, `backend/scripts/deploy-prod-db.ts` | Manual: searching the repo for a `postgresql://` literal finds only placeholders |
-| Supabase's auto-generated Data API exposing every row | The Data API (PostgREST over `public`) is disabled, or `public` removed from its exposed schemas, on **both** projects. LiftLog connects over the Postgres wire protocol only, and its tables deliberately do not use RLS - so an exposed Data API would have nothing stopping it reading every user's rows | Supabase dashboard; procedure in `docs/DEPLOY.md` section 6 | Manual: Supabase Security Advisor reports clean |
+| Supabase's auto-generated Data API exposing every row | Closed in the database, not just the dashboard, by migration `20261201090000_lock_down_data_api`: RLS enabled with **no policies** on all 8 tables, `REVOKE ALL ... FROM anon, authenticated`, and `ALTER DEFAULT PRIVILEGES ... REVOKE ALL` so future tables inherit nothing. The Data API is also switched off in the dashboard on both projects, but that is a toggle anyone can flip back - the migration is what survives it | `prisma/migrations/20261201090000_lock_down_data_api/migration.sql` | Proven by assuming the roles: SELECT/INSERT/UPDATE/DELETE on `User` as both `anon` and `authenticated` all return `permission denied for table User`, inside a rolled-back transaction |
+| The lockdown breaking the application it protects | Prisma connects as `postgres`, which carries the `BYPASSRLS` attribute (verified: `pg_roles.rolbypassrls` is true on both projects), and no table sets `FORCE ROW LEVEL SECURITY`. BYPASSRLS is a stronger guarantee than table ownership, which would stop applying if a table were ever reassigned | `prisma/migrations/20261201090000_lock_down_data_api/migration.sql` (rationale in the header) | The full suite against the locked-down database: 228 unit + 147 e2e green, and `migrate diff` reports no drift |
+| A new Supabase project silently re-exposing everything | The production project was measured before use rather than assumed: `pg_default_acl` grants new `postgres`-created tables only `Dxtm` (TRUNCATE/REFERENCES/TRIGGER/MAINTAIN) to `anon`, never SELECT, so Supabase's opt-in default has landed there. The dev project granted full CRUD - the two were genuinely different, and the migration levels them | Audited via `pg_default_acl` and `information_schema.role_table_grants` | Re-runnable: the audit script prints grants, RLS state and schema USAGE per project |
 | A broken commit taking the live API down | `autoDeployTrigger: checksPass` - Render deploys only once the branch's GitHub checks are green, and CI runs the build, lint and all unit tests | `render.yaml`, `.github/workflows/backend-ci.yml` | Manual: a failing CI run produces no deploy |
 | An unhealthy instance receiving traffic | `healthCheckPath: /health`, which does a real `SELECT 1` and answers 503 when the database is unreachable, so a paused Supabase project fails the deploy instead of shipping an API that 500s on every query | `render.yaml`, `src/health/health.service.ts` | `src/health/health.service.spec.ts`; `test/health.e2e-spec.ts` |
 | A deployment that builds but does not work | `npm run smoke -- <baseUrl>` drives register -> me -> 35 seeded exercises -> split -> session -> idempotent set + replay -> finish -> last-performance -> account deletion against the live URL, and exits non-zero on any failure | `backend/scripts/smoke.ts` | Verified: 12/12 against a local production build |
@@ -206,11 +208,26 @@ to be airtight is less believable than one that knows where it is thin.
   way through the flow loses everything, and the Supabase free plan has no
   automated backups to restore from. The password re-prompt is the only
   friction.
-- **Nothing proves the Data API stayed off.** Disabling it is a dashboard
-  setting on each Supabase project, so it is not in version control and a
-  future click - or a new project created from a template - can undo it
-  silently. The Security Advisor has to be re-run by hand. The same is true
-  of the `DATABASE_URL` pasted into Render.
+- **The Data API lockdown covers tables only.** The migration revokes table
+  privileges and enables RLS on tables. It does **not** touch the default
+  grants on *sequences* (`anon=rwU`) or *functions* (`anon=X`) in `public`,
+  which Supabase still issues on the older project. Nothing is exposed today
+  - the schema has zero sequences (every primary key is a UUID) and zero
+  functions in `public`, both verified - but a future `serial` column or SQL
+  function would be granted to `anon` automatically, and PostgREST publishes
+  functions as RPC endpoints. Worth extending the revoke to `ON SEQUENCES`
+  and `ON FUNCTIONS` if either is ever added.
+- **The dashboard half of the lockdown is still unversioned.** The Data API
+  toggle is a per-project dashboard setting, so it is invisible in review and
+  a future click can flip it back. That no longer exposes data, because the
+  grants and RLS now live in a migration - but it is why the migration
+  exists rather than the toggle being treated as sufficient. The same
+  unversioned-click problem applies to the `DATABASE_URL` pasted into Render.
+- **The Security Advisor is not the source of truth here.** Lint
+  `0013_rls_disabled_in_public` keys on RLS state in `public`; it does not
+  know about grants, and the docs never promise it clears when the Data API
+  is disabled. A clean advisor does not prove the door is shut, and a red one
+  does not prove it is open. The grants query does.
 - **`JWT_SECRET` rotation logs everyone out.** There is no second accepted
   secret, so rotation invalidates every token in circulation at once, with no
   refresh token to recover from it. Documented in `docs/DEPLOY.md` section 8;
