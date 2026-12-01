@@ -11,6 +11,27 @@ one (connection strings in `backend/.env`) and a production one
 (`backend/.env.production`). Both env files are gitignored. Migrations are
 run by hand from a laptop, never by the Render build.
 
+**The two databases are on two different Supabase accounts.** Supabase's free
+plan allows two active projects and counts them *across every organization
+where you are an Owner or Administrator*, so a second organization does not
+help — only a second account does. The development project and an unrelated
+capstone project fill the primary account's two slots, so **`liftlog-prod`
+lives on a separate Supabase account**; its login is in the password manager
+next to the database password.
+
+Consequences worth knowing before you need them:
+
+- **Restoring a paused production project means logging into that second
+  account**, not the one with the dev project in it (§5).
+- Nothing in the repo depends on this. `db:prod:deploy` tells the two
+  databases apart by **Supabase project ref**, not by host or account, so the
+  guard works unchanged across accounts.
+- Paused projects do not count towards the limit, and free projects pause
+  after a week of inactivity — which is what the keep-alive workflow is for.
+- If the project ever moves to a paid plan, both databases can collapse back
+  onto one account and one organization, since paid organizations are not
+  capped at two projects and are never paused.
+
 **Why migrations are not in the build command.** A build command runs again
 whenever Render decides to retry it — a redeploy, a rollback, a transient
 failure. A migration that runs on an unknown schedule against production is
@@ -196,6 +217,11 @@ outright.
 
 Fix: Supabase dashboard → the project → **Restore**. It takes a few minutes.
 Nothing on the Render side needs touching; the pool reconnects.
+
+**Log into the right account.** Production is on the secondary Supabase
+account, not the one holding the dev project — see the top of this document.
+Signing into the usual account and seeing a healthy dev project proves
+nothing about production.
 
 Prevention: `.github/workflows/keep-alive.yml` pings `/health` every three
 days, which is a real `SELECT 1` and therefore real activity. This is a
