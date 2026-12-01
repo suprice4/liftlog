@@ -33,13 +33,6 @@ import { UsersService } from './../src/users/users.service';
  * throttle.e2e-spec.ts.
  */
 describe('Account deletion (e2e)', () => {
-  // Jest's default is 5s per hook. beforeAll builds three complete datasets,
-  // which means three argon2 hashes (deliberately slow - that is the point of
-  // the algorithm) plus about two dozen round trips to Supabase. Scoped to
-  // this file rather than raised in jest-e2e.json, so the other suites keep
-  // the tight default and a genuine hang still fails fast.
-  jest.setTimeout(60_000);
-
   let app: INestApplication<App>;
   let users: UsersService;
   let prisma: PrismaService;
