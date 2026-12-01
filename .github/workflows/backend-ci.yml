@@ -22,12 +22,18 @@ jobs:
 
     env:
       # Dummy values. Nothing in this job connects to a database:
-      # `prisma generate` only reads the URL's shape, and the unit tests mock
+      # `prisma generate` only reads the schema, and the unit tests mock
       # Prisma entirely. The e2e suite is deliberately not run here, because
       # it needs the real Supabase instance - that stays a local/manual step.
+      #
+      # DIRECT_URL is deliberately NOT set, so this job matches Render's
+      # environment: there, migrations are a local step and only DATABASE_URL
+      # exists. Setting a dummy DIRECT_URL here is exactly what hid the first
+      # Render build failure - prisma.config.ts resolved it eagerly with
+      # env(), which throws when the variable is missing, so `prisma generate`
+      # died during the build while CI stayed green. Leave it unset.
       NODE_ENV: test
       DATABASE_URL: postgresql://ci:ci@localhost:5432/liftlog?schema=public
-      DIRECT_URL: postgresql://ci:ci@localhost:5432/liftlog?schema=public
       JWT_SECRET: ci-only-secret-that-is-at-least-32-characters-long
 
     steps:

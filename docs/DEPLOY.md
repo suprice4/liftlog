@@ -188,6 +188,27 @@ What should **not** be there:
 A deploy that never goes live and keeps retrying is usually the health check
 failing, which means the database — not the code.
 
+### Build failures seen for real
+
+**`PrismaConfigEnvError: Cannot resolve environment variable: DIRECT_URL`**,
+during `prisma generate` in the build. This happened on the very first Render
+deploy.
+
+`prisma.config.ts` used `env("DIRECT_URL")` from `prisma/config`, which
+*throws* when the variable is missing. Every Prisma command loads that file,
+including `prisma generate`, which never opens a connection — so the build
+died on a variable it had no need for. Render has no `DIRECT_URL` on purpose:
+migrations are a local step.
+
+Fixed by attaching the datasource only when the variable is present, so
+`generate` works without it while `migrate deploy`/`diff`/`status` still fail
+loudly if it is absent. There is deliberately no fallback to `DATABASE_URL`,
+which would silently route migrations through the transaction pooler on 6543.
+
+`backend-ci.yml` no longer sets a dummy `DIRECT_URL`, because doing so is
+exactly what hid this: CI stayed green while the real build broke. CI's
+environment now matches Render's.
+
 ---
 
 ## 4. Rollback
