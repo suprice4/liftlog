@@ -95,6 +95,28 @@ class EnvironmentVariables {
   @Min(1)
   @Max(50)
   DB_POOL_MAX: number = 5;
+
+  /**
+   * How many proxy hops to trust when deriving req.ip, applied only when
+   * NODE_ENV=production. The per-IP throttler keys on req.ip, so this is a
+   * security-relevant number: too low and every client shares one rate-limit
+   * bucket, too high and a client can forge X-Forwarded-For to get a fresh
+   * one.
+   *
+   * 3 is the measured value for Render, whose chain is
+   * loopback -> Render LB -> Cloudflare -> client. It lives here rather than
+   * in the code because it describes the platform: if Render changes its
+   * architecture this becomes a dashboard edit, not a release. See
+   * src/bootstrap.ts for the full derivation and docs/DEPLOY.md for how to
+   * re-measure it.
+   *
+   * 0 disables trusting the header entirely.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(10)
+  TRUST_PROXY_HOPS: number = 3;
 }
 
 export function validate(config: Record<string, unknown>) {

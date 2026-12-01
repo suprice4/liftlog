@@ -103,6 +103,23 @@ services:
       - key: DB_POOL_MAX
         value: "5"
 
+      # How many proxy hops to trust when deriving the client IP. The per-IP
+      # rate limit keys on req.ip, so this is security-relevant rather than
+      # cosmetic.
+      #
+      # 3 was measured against this deployment, not guessed: Render does not
+      # document its hop count, and the chain turns out to be
+      #   socket ::1  ->  Render LB (10.x)  ->  Cloudflare (172.x)  ->  client
+      # The loopback socket counts as a hop, so "two proxies" is off by one.
+      # The original value of 1 resolved to Render's internal LB address,
+      # which put every caller on earth in a single rate-limit bucket.
+      #
+      # Set explicitly here rather than left to the code default so the value
+      # is visible in review, and editable in the dashboard if Render ever
+      # changes its architecture. docs/DEPLOY.md has the re-measuring recipe.
+      - key: TRUST_PROXY_HOPS
+        value: "3"
+
       # Render generates a random base64-encoded 256-bit value (44
       # characters, comfortably past the 32-character floor in
       # env.validation.ts) on first deploy and stores it encrypted.

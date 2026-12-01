@@ -24,13 +24,48 @@ export function configureApp(
 ): void {
   const isProduction = config.get<string>('NODE_ENV') === 'production';
 
-  // Render terminates TLS and proxies to us, so req.ip is the proxy's
-  // address unless we say we trust one hop of X-Forwarded-For. The per-IP
-  // throttler is only meaningful once this is right. Not enabled outside
-  // production: locally there is no proxy, and trusting the header would
-  // let any client spoof its own IP and reset its rate limit.
+  /*
+   * How many proxy hops to trust when working out req.ip.
+   *
+   * This is not a cosmetic setting: the per-IP throttler keys on req.ip, so
+   * too low a number makes every client in the world share one bucket, and
+   * too high a number lets a client forge X-Forwarded-For to hand itself a
+   * fresh one.
+   *
+   * Render does not document its hop count, so the value was measured
+   * against the live deployment. What the app actually receives:
+   *
+   *   x-forwarded-for: <client>, <cloudflare edge>, <render internal 10.x>
+   *   socket.remoteAddress: ::1        (Render proxies over loopback)
+   *   cf-connecting-ip: <client>
+   *
+   * `proxy-addr` builds its candidate list as [socket, ...XFF reversed] and
+   * returns the first entry it does not trust, so the list here is
+   *
+   *   [0] ::1              loopback inside the container
+   *   [1] 10.30.x.x        Render's load balancer
+   *   [2] 172.71.x.x       Cloudflare
+   *   [3] <client>         the real caller
+   *
+   * which makes 3 the correct value - the loopback socket counts as a hop,
+   * so the intuitive "two proxies, therefore 2" is off by one and lands on
+   * Cloudflare's address. The original 1 landed on Render's LB, which is
+   * why every caller was sharing a rate-limit bucket.
+   *
+   * 3 is also spoof-resistant: Cloudflare *appends* to any client-supplied
+   * X-Forwarded-For rather than replacing it, so a forged entry ends up
+   * further left than index 3 and is never selected.
+   *
+   * It is read from the environment because it describes the platform, not
+   * the code: if Render ever adds or removes a hop, this is a dashboard
+   * change and a restart rather than a release. Verify after any such change
+   * with the procedure in docs/DEPLOY.md.
+   *
+   * Not enabled outside production: locally there is no proxy, and trusting
+   * the header would let any client spoof its own IP and reset its limit.
+   */
   if (isProduction) {
-    app.set('trust proxy', 1);
+    app.set('trust proxy', config.get<number>('TRUST_PROXY_HOPS', 3));
   }
 
   applySecurityHeaders(app);
