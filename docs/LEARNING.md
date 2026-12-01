@@ -954,11 +954,13 @@ what makes the second call cheap and the result predictable. The same idea in
 HTTP terms is why `PUT` is idempotent and `POST` usually is not; when a `POST`
 *can* be made idempotent, it is worth doing.
 
-Note what is deliberately *not* idempotent: `POST /sessions/:id/sets`. Logging
-the same set twice is a legitimate thing to do — three sets of 60x8 are three
-rows — so the server cannot deduplicate it, and the app has to avoid
-double-tapping. The distinction is whether a repeat is plausibly a real second
-event.
+Note what cannot be made idempotent *by itself*: `POST /sessions/:id/sets`.
+Logging the same set twice is a legitimate thing to do — three sets of 60x8
+are three rows — so the server has no way to tell a retry from a real second
+set. The distinction is whether a repeat is plausibly a real second event, and
+here only the *client* knows. That is exactly what Task 7 added: an optional
+client-generated id, which supplies the missing information instead of
+guessing at it. See "Idempotency keys" below.
 
 The matching decision on the other side is the 409 from `POST /sessions` while
 a session is active. Rather than silently returning the existing session (which
@@ -970,5 +972,243 @@ or discard?
 `src/common/filters/all-exceptions.filter.ts` (`extractDetails`)
 
 **Interview questions:**
-- Which of our endpoints are idempotent, and why is `POST .../sets` not?
+- Which of our endpoints are idempotent, and why could `POST .../sets` not
+  be made idempotent without help from the client?
 - Why return a 409 with the active session rather than just returning it?
+
+## Task 7 — "Last time", and idempotency keys
+
+### Idempotency keys: the information the server does not have
+
+Task 6 left `POST /sessions/:id/sets` as the one write that could not be made
+idempotent. The reason was not laziness: three sets of 60x8 are three rows, so
+when an identical request arrives twice the server genuinely cannot tell "the
+response was lost and the app is retrying" from "the lifter did another set".
+
+The missing information exists — the *client* knows which case it is — so the
+fix is to let the client say so. It generates a UUID for the set and sends it
+as `id`:
+
+- id unused → create the set with it, **201**;
+- id already used, in this session, with the same
+  `exerciseId`/`weight`/`reps`/`rpe`/`isWarmup` → this is a retry: create
+  nothing, return **200** with the current session;
+- anything else → **409 Set id already used**.
+
+Three design choices worth being able to defend:
+
+**The key is the row's primary key, not a side table.** The alternative is a
+`processed_requests` table mapping key → response, which is what you need when
+the key must cover a *multi-row* operation or when the response is not
+re-derivable. Here one request writes one row, so the row's own id is the
+natural key: no second table, no expiry sweeper, and — crucially — the
+uniqueness is enforced by the database rather than by our code.
+
+**Comparing the payload is what makes it safe.** A key that only said "I have
+seen this id" would let a buggy client overwrite set 1 with different numbers
+and get a 200. So the stored row is compared field by field, with the same
+defaults `create` writes (`rpe ?? null`, `isWarmup ?? false`) — otherwise a
+retry that omitted `rpe` would look like a different request. A mismatch is a
+409, not a silent write.
+
+**The race needed a deliberate exception to a project rule.** CLAUDE.md says
+to let Prisma errors bubble to `AllExceptionsFilter`. This is the one place
+that catches one, and the comment in the code says why: the "have I seen this
+id?" check is a read, so it cannot be atomic with the insert. Two identical
+retries can both pass it, and one then loses on the primary key. That loser is
+a *successful* retry — but only a second look at the row that won can tell,
+and a global filter has no way to do that. So `addSet` catches P2002 on the id
+specifically, re-runs the comparison, and answers 200 if it matches.
+
+"On the id specifically" took measuring rather than guessing. `SetLog` has two
+unique constraints — the primary key and `(sessionId, exerciseId, setNumber)`
+— and the second one is the append race from Task 6, which must keep its own
+error. Prisma 7 behind `@prisma/adapter-pg` does **not** populate
+`meta.target`; it passes the driver's error through with the index name at
+`meta.driverAdapterError.cause.constraint.index`. That shape was captured from
+the live database and is what the unit test now uses as its fixture — a test
+written against the shape I assumed would have passed while the feature was
+broken, which is a good argument for checking fixtures against reality.
+
+Compared with **Stripe's `Idempotency-Key` header**: same idea, three
+differences. Ours rides in the body (one less thing for a mobile client to get
+right, and it is part of the resource rather than metadata about the request);
+it never expires, because it is an identity and not a cache entry, whereas
+Stripe's keys age out after 24 hours; and a conflicting reuse is a 409 rather
+than Stripe's "same key, different parameters" error, which is the same
+decision by another name.
+
+It also sets up **offline sync** (the stretch goal). With client-generated
+ids, the app can write sets straight into local SQLite with their *final* ids
+and flush the queue later, repeatedly, in any order, with no id reconciliation
+and no deduplication pass. That is the real reason to do this now rather than
+at Phase 4.
+
+**Files:** `src/sessions/sessions.service.ts` (`addSet`, `isReplay`,
+`isSetIdCollision`), `src/sessions/dto/create-set.dto.ts`,
+`src/sessions/session-sets.controller.ts`
+
+**Interview questions:**
+- Why can the server not deduplicate a repeated set without a client key?
+- Why is the key the primary key instead of a separate idempotency table?
+- Why is comparing the payload necessary, and what breaks without it?
+- Why is catching P2002 justified here when the project rule says not to?
+
+### 201 vs 200, and taking over the status code
+
+A retry must not say "created", because nothing was. The service therefore
+returns `{ created, session }` rather than the session alone, and the
+controller sets the status itself with `@Res({ passthrough: true })`.
+
+`passthrough` is the part worth understanding. Injecting `@Res()` normally
+makes Nest step back entirely: it assumes you will call `response.json()`
+yourself, and the returned value is ignored — which silently breaks
+interceptors and serialisation. `passthrough: true` says "I only want to touch
+the response object, you still handle the body", so the timeout interceptor
+and the exception filter keep working exactly as before. `@HttpCode()` is
+removed from the handler, because it would override the dynamic status.
+
+**Files:** `src/sessions/session-sets.controller.ts`
+
+**Interview question:** what does `@Res({ passthrough: true })` change, and
+what would break without `passthrough`?
+
+### `DISTINCT ON`, and why this is the one place with raw SQL
+
+"Last time" is the *latest row per group* problem: for each of up to 20
+exercises, the most recent finished session containing a working set of it.
+
+Postgres has a direct answer:
+
+```sql
+SELECT DISTINCT ON (s."exerciseId") ...
+  ORDER BY s."exerciseId", w."startedAt" DESC, w."id" DESC
+```
+
+`DISTINCT ON (expr)` keeps the **first** row of each group in the given
+`ORDER BY` — so the ordering *is* the selection, and the leading `ORDER BY`
+column has to be the `DISTINCT ON` expression. One index-ordered pass, one
+round trip.
+
+Prisma's query API has neither `DISTINCT ON` nor lateral joins (`distinct` in
+Prisma deduplicates *after* fetching, in the client), so the alternatives
+were:
+
+1. **N `findFirst` calls** — one round trip per exercise. On a Supabase pooler
+   from Render that is 20 x ~30 ms of latency for one screen, and the cost
+   grows with the split day. The *round trip count* is what matters here, not
+   the complexity of each query.
+2. **Fetch every qualifying session and pick in JavaScript** — correct, but
+   the transfer is unbounded: a user with three years of history moves
+   thousands of rows to answer "what did I bench last Tuesday?".
+3. **One `DISTINCT ON`** — a fixed two queries (the winning pairs, then their
+   sets) no matter how many exercises are asked about.
+
+So raw SQL here buys an asymptotic improvement, not a micro-optimisation —
+which is the bar for giving up Prisma's type safety. And giving it up is real:
+the `<LatestSessionRow[]>` type parameter on `$queryRaw` is a *promise to the
+compiler*, checked by nothing, so `parseLatestRows` validates the rows at
+runtime and a mismatch is a 500. Compare `session-select.ts`, where the same
+temptation (a `SUM(...) FILTER (...)` for volume) was declined, because there
+the gain was speed on an already-bounded set.
+
+**Injection safety** is the other half. The query is a Prisma **tagged
+template**, not a string: every `${}` becomes a bound parameter in a prepared
+statement, and `Prisma.join(ids)` expands to one placeholder per id rather
+than to text. Values are therefore data to Postgres and can never be parsed as
+SQL, whatever they contain. The rule to carry forward: `$queryRaw` with a
+tagged template is safe; `$queryRawUnsafe` and any form of string
+concatenation are not, and the UUID validation in the DTO is a second layer,
+not the reason it is safe.
+
+**The plan, measured rather than assumed.** 60 finished sessions x 6 exercises
+x 4 sets (1 440 sets) seeded for a throwaway user on Supabase:
+
+```
+Unique  (cost=97.22..100.74 rows=6) (actual time=2.431..2.652 rows=6)
+  ->  Sort  (actual time=2.430..2.515 rows=1080)
+        Sort Key: s."exerciseId", w."startedAt" DESC, s."sessionId" DESC
+        ->  Hash Join  (actual time=0.098..1.186 rows=1080)
+              ->  Index Scan using "SetLog_exerciseId_idx" on "SetLog" s
+                    Index Cond: ("exerciseId" = ANY (...))
+                    Filter: (NOT "isWarmup")
+                    Rows Removed by Filter: 360
+              ->  Seq Scan on "WorkoutSession" w
+                    Filter: (("endedAt" IS NOT NULL) AND ("userId" = ...))
+Planning Time: 0.464 ms
+Execution Time: 2.762 ms
+```
+
+No sequential scan over `SetLog` — it uses the `@@index([exerciseId])` that
+has been in the schema since Task 6 — so **no index was added**. The
+sequential scan on `WorkoutSession` is the planner being right: that table was
+two pages at the time, and reading two pages beats an index lookup.
+`WorkoutSession_userId_endedAt_idx` exists for when it is not. The honest
+caveat: a nearly empty table makes any plan look good, so this is worth
+re-running once there is other users' history to be selective against.
+
+**Files:** `src/exercises/last-performance.service.ts`
+
+**Interview questions:**
+- What does `DISTINCT ON` do, and why must its expression lead the `ORDER BY`?
+- Why are N+1 *round trips* the problem here rather than N+1 *queries*?
+- How is a Prisma tagged template injection-safe, and what would make it
+  unsafe?
+- Why raw SQL here but not for the volume totals in `GET /sessions`?
+
+### Defining the question before answering it
+
+Most of this task was deciding what "last time" means. Four rules, each of
+which changes the number on screen:
+
+- **Finished sessions only** (`endedAt IS NOT NULL`). The session you are
+  standing in is not last time; comparing against itself would make the
+  progress indicator meaningless.
+- **At least one non-warm-up set of that exercise.** A session where you only
+  warmed up on bench has no bench performance to compare against, so it is
+  skipped and an older session wins.
+- **Ordered by `startedAt` desc, tiebreak `id`.** The tiebreak is not optional
+  — the e2e suite creates sessions within the same millisecond, and without it
+  "latest" would be whatever Postgres felt like returning.
+- **All sets come back, warm-ups included and flagged.** The UI dims them; the
+  API does not decide for it. But `topSet` ignores them by the *flag* and not
+  by the weight — one mislabelled warm-up should not become the headline.
+
+The same separation as everywhere else shows up here too: `assertVisible`
+allows **archived** exercises, where `assertUsableInPlan` does not. You must
+not *schedule* a lift you have retired, but you must still be able to read its
+history. Two rules, two helpers, one visibility predicate underneath.
+
+And the batch endpoint returns one entry per *requested* id, in the requested
+order, with `null` for a lift with no history — so the client can zip the
+response straight onto its list without a lookup. One invisible id fails the
+whole request with a 404 rather than returning `null` for it: otherwise the
+difference between "not yours" and "no history" would be an id oracle.
+
+**Files:** `src/exercises/last-performance.service.ts`,
+`src/exercises/exercises.service.ts` (`assertVisible`),
+`src/exercises/dto/last-performance-query.dto.ts`
+
+**Interview questions:**
+- Why does an active session never count as "last time"?
+- Why is the `id` tiebreak in the ordering not optional?
+- Why may `assertVisible` return archived exercises when `assertUsableInPlan`
+  may not?
+- Why does one bad id fail the whole batch?
+
+### Route order in Nest, and a small trap
+
+`GET /exercises/last-performance` and `GET /exercises/:id` match the same
+path. Nest resolves routes **in declaration order**, so with `:id` first the
+batch route is captured by it and `ParseUUIDPipe` rejects the literal string
+`last-performance` as a malformed UUID — a 400 on a route that exists.
+
+The fix is one line of ordering, which is also why there is an e2e test
+asserting the batch route still answers 200. A static segment that could be
+read as a parameter value always goes first.
+
+**Files:** `src/exercises/exercises.controller.ts`,
+`test/last-performance.e2e-spec.ts`
+
+**Interview question:** why is `@Get('last-performance')` declared before
+`@Get(':id')`, and how would the bug show up?

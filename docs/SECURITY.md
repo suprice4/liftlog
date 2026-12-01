@@ -71,6 +71,12 @@ HTTP against a real Supabase instance).
 | Losing history when the plan changes | `splitName` and `splitDayName` are snapshotted onto the session at start and never refreshed, so a renamed or deleted day leaves history readable; the foreign key is `SetNull` rather than `Cascade` | `prisma/schema.prisma`, `src/sessions/sessions.service.ts` (`create`) | `test/sessions.e2e-spec.ts` - delete the day, the session still reports `splitDayName: "Push"` with a null `splitDayId` |
 | A half-applied set deletion leaving a duplicate or missing `setNumber` | The delete and the renumbering of the later sets run in one `$transaction`, in **ascending** order so no intermediate state violates `@@unique([sessionId, exerciseId, setNumber])` | `src/sessions/sessions.service.ts` (`removeSet`) | `src/sessions/sessions.service.spec.ts` - asserts the statement order; `test/sessions.e2e-spec.ts` - delete set 2 of 3, the rest become 1, 2 |
 | An internal error detail riding along in the new `details` field | `details` is passed through only when a service puts it on a client-error exception explicitly, and never for a 5xx | `src/common/filters/all-exceptions.filter.ts` (`extractDetails`) | `src/common/filters/all-exceptions.filter.spec.ts` |
+| SQL injection through the one raw query | `$queryRaw` as a Prisma **tagged template**: every `${}` is a bound parameter and `Prisma.join(ids)` expands to one placeholder per id, so ids are data to Postgres and can never be parsed as SQL. No concatenation, and `$queryRawUnsafe` is never used | `src/exercises/last-performance.service.ts` (`findLatestSessions`) | `src/exercises/last-performance.service.spec.ts` — asserts the user id and the exercise ids appear in the bound values and **nowhere in the statement text** |
+| A raw result quietly not matching its TypeScript type | The raw rows are typed explicitly and validated at runtime; a mismatch is a 500, not a malformed response | `src/exercises/last-performance.service.ts` (`parseLatestRows`) | `src/exercises/last-performance.service.spec.ts` — a bad row shape throws |
+| Replaying a reused idempotency key to read or overwrite another set | The key lookup is scoped to `session: { userId }`, so no comparison can touch another user’s row; a key that is in use but not the caller’s is one generic `409 Set id already used`, the same message a payload mismatch gets | `src/sessions/sessions.service.ts` (`isReplay`, `addSet`) | `src/sessions/sessions.service.spec.ts`; `test/sessions.e2e-spec.ts` — user A reusing user D’s key gets that exact message |
+| A duplicated set from a retry over a dropped connection | Optional client-generated `id` on `POST /sessions/:id/sets`: an identical repeat is a 200 that creates nothing, and the primary key closes the two-retries-at-once race | `src/sessions/sessions.service.ts` (`addSet`), `src/sessions/dto/create-set.dto.ts` | `test/sessions.e2e-spec.ts` — the same set posted twice leaves one row, the second response is 200 |
+| Unbounded batch in the last-performance query | `exerciseIds` is 1-20 unique UUIDs, validated before any query; 20 is also the cap on exercises per split day, so it is the real worst case rather than a guess | `src/exercises/dto/last-performance-query.dto.ts` | `src/exercises/dto/last-performance-query.dto.spec.ts`; `test/last-performance.e2e-spec.ts` — 21 ids and a duplicate are both 400 |
+| Probing exercise ids through a partial last-performance answer | One invisible id fails the whole request with a 404, so a caller cannot tell "not yours" from "no history" | `src/exercises/exercises.service.ts` (`assertVisible`) | `test/last-performance.e2e-spec.ts` — B asking about A’s custom exercise, alone or inside a valid batch |
 | A regression merged without the suite running | CI on every push and PR to `main`: `npm ci`, `prisma generate`, build, lint, unit tests on Node 24 | `.github/workflows/backend-ci.yml` | The CI badge in the root README |
 
 ## Known limitations
@@ -154,6 +160,21 @@ to be airtight is less believable than one that knows where it is thin.
   correcting a set after the gym is the normal case - but it does mean there is
   no record that a number was changed, and no point after which history is
   frozen.
+- **An idempotency key is accepted forever, not within a window.** The key
+  *is* the set's primary key rather than a cache entry, so there is no expiry
+  and no sweeper - but it also means a client that reuses a key months later
+  for a genuinely different set gets a 409 rather than a new row. That is the
+  right answer (the key is identity, and reusing one is a client bug), but it
+  differs from Stripe's `Idempotency-Key`, which expires after 24 hours.
+- **The last-performance query trusts the schema, not the planner.** The
+  `DISTINCT ON` query was checked with `EXPLAIN ANALYZE` against Supabase on
+  60 finished sessions x 6 exercises x 4 sets (1 440 sets): index scan on
+  `SetLog_exerciseId_idx`, no sequential scan over `SetLog`, 2.8 ms. The
+  `WorkoutSession` side was a sequential scan only because that table was two
+  pages; `WorkoutSession_userId_endedAt_idx` is there for when it is not. No
+  index was added. Worth re-running once the database holds other users'
+  history, because that is when `SetLog(exerciseId, ...)` selectivity changes.
+
 - **Exercise name uniqueness has a race.** The case-insensitive check is a
   `findFirst` followed by an `insert`, so two simultaneous creates can both
   pass it. `@@unique([userId, name])` only catches the exactly-equal case; a
