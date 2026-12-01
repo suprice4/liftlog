@@ -117,7 +117,8 @@ function applyCors(
 
 /**
  * Helmet sets the defensive response headers: HSTS, nosniff,
- * X-Frame-Options: DENY, a restrictive Content-Security-Policy, and it
+ * X-Frame-Options: SAMEORIGIN (helmet's default; the live response was
+ * checked rather than assumed), a restrictive Content-Security-Policy, and it
  * removes X-Powered-By.
  *
  * Swagger UI needs a looser CSP than the rest of the API, because it

@@ -21,6 +21,7 @@ HTTP against a real Supabase instance).
 | A token minted by another service that shares the secret | Pinned `issuer: liftlog-api` and `audience: liftlog-app`, checked on every verify | `src/auth/jwt.constants.ts`, `src/auth/auth.module.ts` | `src/auth/guards/jwt-auth.guard.spec.ts` — wrong `iss`, wrong `aud`, and missing both |
 | Credential stuffing / brute force from one IP | 100 req/min per IP globally, tightened to 5 req/min on `/auth/register` and `/auth/login` | `src/common/throttle.config.ts`, `src/app.module.ts`, `src/auth/auth.controller.ts` | `test/throttle.e2e-spec.ts` — the 6th register in a minute is a 429 |
 | Distributed brute force against one known account | Per-account lockout: 5 failures in 15 minutes → 429 with `Retry-After` for 15 minutes, even for the correct password; a success resets the counter | `src/auth/lockout/`, `src/auth/guards/login-lockout.guard.ts` | `src/auth/lockout/memory-login-attempt-store.spec.ts`; `src/auth/guards/login-lockout.guard.spec.ts`; `test/security.e2e-spec.ts` |
+| The per-IP rate limit silently applying to everyone at once | `TRUST_PROXY_HOPS=3` so `req.ip` is the real caller. Measured on the live deployment, not guessed: the chain is loopback -> Render LB -> Cloudflare -> client, and `proxy-addr` counts the socket as a hop, so the value is 3 rather than the intuitive 2. At the previous value of 1, `req.ip` was Render's internal LB address - identical for every request - so the 100/min and 5/min limits were enforced collectively rather than per client | `src/bootstrap.ts`, `src/config/env.validation.ts`, `render.yaml` | Live: `req.ip` equals Cloudflare's `cf-connecting-ip`; a forged `X-Forwarded-For: 1.2.3.4` is appended left of the trusted index and ignored; the 6th login in a minute from one address is a 429 with `Retry-After: 60`; and `@nestjs/throttler`'s `getTracker` is `normalizeIp(req.ip)`, which closes the chain from req.ip to the bucket key |
 | Health check throttled out of existence | `@SkipThrottle()` on `/health`, which Render polls every few seconds | `src/health/health.controller.ts` | `test/throttle.e2e-spec.ts` — 120 consecutive 200s |
 | Mass assignment (a smuggled `userId`, `role`, `isAdmin`) | Global `ValidationPipe` with `whitelist` and `forbidNonWhitelisted`: an unknown property is a 400, not an ignored field | `src/app.module.ts` (`APP_PIPE`) | `test/security.e2e-spec.ts` — a body with `userId` is rejected and the message names it |
 | Clickjacking, MIME sniffing, downgrade to HTTP, missing CSP | helmet: `X-Frame-Options`, `nosniff`, HSTS, a default CSP, and `X-Powered-By` removed | `src/bootstrap.ts` (`applySecurityHeaders`) | `test/security.e2e-spec.ts` — asserts each header |
@@ -125,9 +126,16 @@ to be airtight is less believable than one that knows where it is thin.
 - **No account lockout notification, and no audit log.** Failed logins are
   logged as warnings and nothing more; there is no record a user could review.
 - **Rate limits key on IP.** Behind Render's proxy that means
-  `X-Forwarded-For` with one trusted hop (`trust proxy` is enabled only in
-  production). A client on a shared NAT shares a budget with its neighbours,
-  and IPv6 clients can rotate addresses cheaply.
+  `X-Forwarded-For` with **three** trusted hops — `TRUST_PROXY_HOPS`, applied
+  only in production. The chain is loopback → Render LB → Cloudflare → client,
+  and the socket counts as a hop, so the intuitive "two proxies, so 2" is off
+  by one. It was 1 until it was measured, which made `req.ip` resolve to
+  Render's internal LB address and put every caller in the world into a single
+  bucket; `docs/DEPLOY.md` has the re-measuring procedure for when Render
+  changes its architecture, and that is a real maintenance obligation — a
+  silently wrong value does not fail any test. Even when correct, a client on
+  a shared NAT shares a budget with its neighbours, and IPv6 clients can
+  rotate addresses cheaply.
 - **Swagger is public in production.** Deliberate — the live docs are this
   project's demo — but it does hand an attacker a complete map of the API.
   `SWAGGER_ENABLED=false` turns it off without a code change.

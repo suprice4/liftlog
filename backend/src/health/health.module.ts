@@ -2,8 +2,6 @@ import { Module } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { HealthController } from './health.controller';
 import { HealthService } from './health.service';
-// TEMPORARY, remove with the controller itself.
-import { ProxyDebugController } from './proxy-debug.controller';
 
 /**
  * Nest's DI is per-module: a provider is only injectable in a module that
@@ -14,7 +12,7 @@ import { ProxyDebugController } from './proxy-debug.controller';
  */
 @Module({
   imports: [PrismaModule],
-  controllers: [HealthController, ProxyDebugController],
+  controllers: [HealthController],
   providers: [HealthService],
 })
 export class HealthModule {}

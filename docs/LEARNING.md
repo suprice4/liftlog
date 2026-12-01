@@ -1514,10 +1514,80 @@ skill was noticing rather than assuming:
   be ignored entirely. Rather than depend on undocumented behaviour, the
   blueprint sets `NODE_VERSION`, which is documented as the highest-precedence
   source, and the ambiguity stops mattering.
-- **How many proxy hops sit in front of the app?** Not documented at all. The
-  code has `app.set('trust proxy', 1)`, and that number decides whether the
-  rate limiter keys on the real client IP or on a Render-internal address. Too
-  low and everyone shares one bucket; too high and a client can spoof
-  `X-Forwarded-For` to reset its own limit. An undocumented number that
-  security depends on has to be measured against the real deployment, not
-  guessed — which is why verifying it is its own step.
+- **How many proxy hops sit in front of the app?** Not documented at all —
+  and the guess in the code was wrong. This one got its own section below,
+  because it was the single most instructive bug of the task.
+
+### `trust proxy`, and an off-by-one that disabled the rate limiter
+
+The code shipped with `app.set('trust proxy', 1)`, written before there was
+anything to measure it against. The comment confidently said "Render
+terminates TLS and proxies to us, so trust one hop". Measuring it on the live
+deployment showed what the app really receives:
+
+```
+x-forwarded-for: 143.44.x.x, 172.71.x.x, 10.30.x.x
+                 client       Cloudflare   Render LB
+socket.remoteAddress: ::1
+cf-connecting-ip: 143.44.x.x
+req.ip  (with trust proxy = 1):  10.30.253.133
+```
+
+Two surprises. Render fronts the app with **Cloudflare**, which its docs never
+mention, and it proxies into the container over **loopback**, so the socket
+address is `::1`.
+
+The consequence was not subtle. `req.ip` resolved to Render's internal
+load-balancer address, which is the same for every request that instance ever
+serves — so the per-IP throttler had **one bucket for the entire internet**.
+The 100/min global limit and the 5/min auth limit were still being enforced,
+just collectively: one noisy caller could lock out every user, and no
+individual caller was limited at all. A rate limiter that is silently global
+is arguably worse than none, because it looks like protection.
+
+**Why the fix is 3, not 2.** The intuitive count is "Cloudflare and Render,
+so two proxies, so 2". That is off by one. Express delegates to `proxy-addr`,
+which builds its candidate list as `[socket, ...XFF reversed]` and walks from
+the near end, returning the first address it does not trust:
+
+```
+[0] ::1            loopback  ← the socket counts as a hop
+[1] 10.30.x.x      Render LB
+[2] 172.71.x.x     Cloudflare
+[3] client         what we actually want
+```
+
+`n=1` returns index 1 (Render's LB — the bug). `n=2` returns index 2,
+Cloudflare's edge: still a shared address, just shared with a different set
+of strangers, and it would have *looked* plausible in a casual check because
+it is a public IP in roughly the right country. `n=3` returns the client.
+
+**Why a bigger number is not "safer".** It is tempting to set `trust proxy:
+true` and be done. That makes Express take the leftmost `X-Forwarded-For`
+entry — which is whatever the *client* sent, because each proxy appends
+rather than replaces. A client could then send `X-Forwarded-For: 1.2.3.4`,
+get its own private rate-limit bucket, and change it whenever the bucket ran
+out. Too high is a vulnerability; too low is merely a malfunction. 3 is
+spoof-resistant precisely because a forged entry lands further left than
+index 3 and is never selected.
+
+**The general lesson.** `trust proxy` is the boundary between data the
+platform asserts and data the client asserts, and it is expressed as a bare
+integer with no type safety and no error when it is wrong. Nothing fails
+loudly; the rate limiter just quietly stops being per-client. Three habits
+follow:
+
+1. **Measure it on the real deployment.** It cannot be derived from docs
+   (Render's say nothing), from the framework, or from reasoning — only from
+   what arrives at the socket. A throwaway endpoint reporting `req.ip`,
+   `req.ips` and the raw headers answers it in one request, and is deleted
+   immediately afterwards.
+2. **Verify the behaviour, not just the number.** The number being 3 is a
+   claim; "the sixth login from one machine is a 429 and a different client is
+   unaffected, and a forged `X-Forwarded-For` does not win a fresh bucket" is
+   evidence.
+3. **Put it in the environment.** The value describes the platform, not the
+   code, so `TRUST_PROXY_HOPS` means a future Render architecture change is a
+   dashboard edit and a restart instead of a release — with the measured
+   default still in the code so a missing variable cannot silently reintroduce
+   the bug.

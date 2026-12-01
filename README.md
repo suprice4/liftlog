@@ -13,9 +13,9 @@ estimator.
 
 | | |
 |---|---|
-| Base URL | `https://REPLACE-ME.onrender.com` |
-| API docs (Swagger) | https://REPLACE-ME.onrender.com/api/docs |
-| Health | https://REPLACE-ME.onrender.com/health |
+| Base URL | `https://liftlog-api-ddli.onrender.com` |
+| API docs (Swagger) | https://liftlog-api-ddli.onrender.com/api/docs |
+| Health | https://liftlog-api-ddli.onrender.com/health |
 
 > **The first request after a quiet spell takes about a minute.** The API runs
 > on a free Render instance, which spins down after 15 minutes without
@@ -75,7 +75,7 @@ deploys automatically, but only once CI is green.
 
 ```bash
 cd backend
-npm run smoke -- https://REPLACE-ME.onrender.com   # 12-step check against the live URL
+npm run smoke -- https://liftlog-api-ddli.onrender.com   # 12-step check against the live URL
 npm run db:prod:deploy                             # migrations + seed, interactive and guarded
 ```
 
