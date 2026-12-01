@@ -9,6 +9,23 @@ inline, so you know what to beat without scrolling through history. Later
 phases add progress charts, nutrition logging, and an AI meal-photo
 estimator.
 
+## Live API
+
+| | |
+|---|---|
+| Base URL | `https://REPLACE-ME.onrender.com` |
+| API docs (Swagger) | https://REPLACE-ME.onrender.com/api/docs |
+| Health | https://REPLACE-ME.onrender.com/health |
+
+> **The first request after a quiet spell takes about a minute.** The API runs
+> on a free Render instance, which spins down after 15 minutes without
+> traffic and has to boot again on the next request. It is not broken - give
+> it a minute and reload. Everything after that responds normally.
+>
+> The Swagger page is the quickest way to try it: register an account with
+> `POST /auth/register`, press **Authorize**, paste the `accessToken` it
+> returns, and the rest of the endpoints will work.
+
 ## Stack
 
 | Layer | Choice |
@@ -29,8 +46,10 @@ estimator.
 FitnessTracker/          git root (monorepo)
 ├── CLAUDE.md            project bible: decisions, roadmap, conventions
 ├── README.md            this file
+├── render.yaml          Render blueprint: the deployed service, as code
 ├── docs/
 │   ├── SECURITY.md      threat -> mitigation -> code -> test, and known gaps
+│   ├── DEPLOY.md        runbook: first deploy, migrations, rollback, incidents
 │   └── LEARNING.md      concepts behind each task, with Spring Boot comparisons
 ├── backend/             NestJS API  → backend/README.md
 └── mobile/              Expo app (not started yet)
@@ -47,6 +66,22 @@ npm run start:dev
 
 Then open http://localhost:3000/api/docs. See
 [backend/README.md](backend/README.md) for scripts and environment variables.
+
+## Deployment
+
+The API is deployed to Render from [render.yaml](render.yaml), and Postgres is
+a separate Supabase project from the development one. Pushing to `main`
+deploys automatically, but only once CI is green.
+
+```bash
+cd backend
+npm run smoke -- https://REPLACE-ME.onrender.com   # 12-step check against the live URL
+npm run db:prod:deploy                             # migrations + seed, interactive and guarded
+```
+
+[docs/DEPLOY.md](docs/DEPLOY.md) is the runbook: first deploy, deploying a
+migration, rolling back, rotating the signing key, a paused Supabase project,
+and cold starts.
 
 ## Security
 

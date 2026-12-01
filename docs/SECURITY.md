@@ -78,6 +78,19 @@ HTTP against a real Supabase instance).
 | Unbounded batch in the last-performance query | `exerciseIds` is 1-20 unique UUIDs, validated before any query; 20 is also the cap on exercises per split day, so it is the real worst case rather than a guess | `src/exercises/dto/last-performance-query.dto.ts` | `src/exercises/dto/last-performance-query.dto.spec.ts`; `test/last-performance.e2e-spec.ts` — 21 ids and a duplicate are both 400 |
 | Probing exercise ids through a partial last-performance answer | One invisible id fails the whole request with a 404, so a caller cannot tell "not yours" from "no history" | `src/exercises/exercises.service.ts` (`assertVisible`) | `test/last-performance.e2e-spec.ts` — B asking about A’s custom exercise, alone or inside a valid batch |
 | A regression merged without the suite running | CI on every push and PR to `main`: `npm ci`, `prisma generate`, build, lint, unit tests on Node 24 | `.github/workflows/backend-ci.yml` | The CI badge in the root README |
+| A user unable to delete their account and data | `DELETE /users/me` erases the user and everything they own in one transaction, after re-verifying the password with the hasher. Apple requires in-app deletion for any app offering sign-up | `src/users/users.controller.ts`, `src/users/users.service.ts` (`deleteAccount`) | `src/users/users.service.spec.ts`; `test/users.e2e-spec.ts` - 16 tests incl. another user's data untouched |
+| A stolen phone wiping somebody's whole training history | A valid token alone cannot delete: the current password must be re-typed in the body, and a wrong one is a 401 that reaches no database call at all | `src/users/users.service.ts` (`deleteAccount`), `src/users/dto/delete-account.dto.ts` | `src/users/users.service.spec.ts` - asserts `$transaction` is never invoked on a wrong password; `test/users.e2e-spec.ts` - every row still present afterwards |
+| Account deletion blocked, or half-done, by the history constraint | Sessions are deleted before the user inside one `$transaction`, so every `SetLog` is gone before the cascade reaches the custom exercises that `SetLog.exercise` `Restrict`s. Either both deletes happen or neither does | `src/users/users.service.ts` | `src/users/users.service.spec.ts` - asserts the two operations and their order; `test/users.e2e-spec.ts` - a user whose session logged sets against their own custom exercise |
+| A password-confirmation endpoint used as a password oracle | `DELETE /users/me` carries the same 5/min per-IP `@Throttle` as `/auth/login`. No per-account lockout, deliberately: the route needs a valid signed token, so there is no anonymous guessing surface | `src/users/users.controller.ts`, `src/common/throttle.config.ts` | `test/throttle.e2e-spec.ts` covers the mechanism; the decorator is asserted by inspection |
+| Production and development sharing one database | Two separate Supabase projects. `backend/.env` is dev, `backend/.env.production` is prod, and `.gitignore` ignores `.env.*` with `!.env.example` so a new env file is covered before it exists | `.gitignore`, `backend/.env.production` (untracked), `docs/DEPLOY.md` | Manual: `git check-ignore backend/.env.production` |
+| A production migration run against the development database by accident | `npm run db:prod:deploy` compares the **Supabase project ref** of `.env.production` against `.env` and refuses if they match, prints the target with the password withheld, and requires the ref to be typed. It refuses to run without a TTY | `backend/scripts/deploy-prod-db.ts` | Manual, and exercised: all three refusal paths run and exit 1 |
+| Migrations running on an unpredictable schedule against production | `prisma migrate deploy` is deliberately **not** in the Render build command. A build command re-runs on every retry, redeploy and rollback | `render.yaml` (`buildCommand`), `docs/DEPLOY.md` | Inspection: the build command is `npm ci --include=dev && npm run build` |
+| The production signing key leaking from a human's machine | `JWT_SECRET` uses Render's `generateValue: true`: a base64-encoded 256-bit value (44 chars, past the 32-char floor) minted on first deploy, stored encrypted, and never displayed. It is never pasted into a terminal, chat or password manager, and prod tokens cannot be signed with the dev secret | `render.yaml`, `src/config/env.validation.ts` | Manual: the value is not visible in the Render dashboard or any log |
+| The production database password reaching git or a shell history | `DATABASE_URL` is `sync: false` - typed into the Render dashboard, never in the repo. `deploy-prod-db.ts` passes credentials through the child process environment, never as a CLI argument, and prints only host/port/database/user/ref | `render.yaml`, `backend/scripts/deploy-prod-db.ts` | Manual: searching the repo for a `postgresql://` literal finds only placeholders |
+| Supabase's auto-generated Data API exposing every row | The Data API (PostgREST over `public`) is disabled, or `public` removed from its exposed schemas, on **both** projects. LiftLog connects over the Postgres wire protocol only, and its tables deliberately do not use RLS - so an exposed Data API would have nothing stopping it reading every user's rows | Supabase dashboard; procedure in `docs/DEPLOY.md` section 6 | Manual: Supabase Security Advisor reports clean |
+| A broken commit taking the live API down | `autoDeployTrigger: checksPass` - Render deploys only once the branch's GitHub checks are green, and CI runs the build, lint and all unit tests | `render.yaml`, `.github/workflows/backend-ci.yml` | Manual: a failing CI run produces no deploy |
+| An unhealthy instance receiving traffic | `healthCheckPath: /health`, which does a real `SELECT 1` and answers 503 when the database is unreachable, so a paused Supabase project fails the deploy instead of shipping an API that 500s on every query | `render.yaml`, `src/health/health.service.ts` | `src/health/health.service.spec.ts`; `test/health.e2e-spec.ts` |
+| A deployment that builds but does not work | `npm run smoke -- <baseUrl>` drives register -> me -> 35 seeded exercises -> split -> session -> idempotent set + replay -> finish -> last-performance -> account deletion against the live URL, and exits non-zero on any failure | `backend/scripts/smoke.ts` | Verified: 12/12 against a local production build |
 
 ## Known limitations
 
@@ -175,6 +188,46 @@ to be airtight is less believable than one that knows where it is thin.
   index was added. Worth re-running once the database holds other users'
   history, because that is when `SetLog(exerciseId, ...)` selectivity changes.
 
+- **A token outlives the account it belongs to.** `JwtAuthGuard` is stateless
+  by design: it checks the signature and `exp` and nothing else. So after
+  `DELETE /users/me`, a correctly-signed token still passes the guard. It
+  cannot read anything - every query is scoped to the token's user id and
+  that user now owns no rows, so lists come back empty - and it cannot write,
+  because the user id no longer satisfies the foreign key (P2003 -> 409). But
+  it is not a 401, and `/auth/me` returning 401 while `GET /splits` returns
+  `200 []` is an inconsistency. Closing it properly means either a user
+  existence check on every request (one extra query on every call, on a free
+  instance) or a token denylist (state, which the stateless design exists to
+  avoid). Pinned by a test in `test/users.e2e-spec.ts` so the behaviour is
+  recorded rather than assumed, and worth revisiting with refresh tokens,
+  which is the natural place for revocation.
+- **Account deletion is immediate and irreversible.** No soft-delete window,
+  no export-your-data step, no confirmation email. A user who mistypes their
+  way through the flow loses everything, and the Supabase free plan has no
+  automated backups to restore from. The password re-prompt is the only
+  friction.
+- **Nothing proves the Data API stayed off.** Disabling it is a dashboard
+  setting on each Supabase project, so it is not in version control and a
+  future click - or a new project created from a template - can undo it
+  silently. The Security Advisor has to be re-run by hand. The same is true
+  of the `DATABASE_URL` pasted into Render.
+- **`JWT_SECRET` rotation logs everyone out.** There is no second accepted
+  secret, so rotation invalidates every token in circulation at once, with no
+  refresh token to recover from it. Documented in `docs/DEPLOY.md` section 8;
+  a graceful rotation belongs with refresh tokens.
+- **The rate limits are per instance and reset on every deploy.** Already
+  true, but deployment makes it concrete: Render redeploys on every green
+  push to `main`, and each redeploy wipes the in-memory throttler and the
+  login-attempt store, handing an attacker a clean slate. `LoginAttemptStore`
+  is a seam so a Redis implementation is a one-line change.
+- **The keep-alive workflow is a free-tier workaround, and a fragile one.**
+  GitHub disables scheduled workflows in a repository with no pushes for 60
+  days, and scheduled runs are best-effort. If both the ping and the pushes
+  stop, Supabase pauses and the demo is down until someone clicks Restore.
+- **Free instances cold-start, and that is observable.** 15 minutes idle ->
+  spin down -> about a minute for the next request. Not a security property,
+  but it does mean a timeout is the expected first response rather than a
+  signal that something is wrong, which makes real outages harder to spot.
 - **Exercise name uniqueness has a race.** The case-insensitive check is a
   `findFirst` followed by an `insert`, so two simultaneous creates can both
   pass it. `@@unique([userId, name])` only catches the exactly-equal case; a

@@ -1212,3 +1212,312 @@ read as a parameter value always goes first.
 
 **Interview question:** why is `@Get('last-performance')` declared before
 `@Get(':id')`, and how would the bug show up?
+
+## Task 8 — Deploying it
+
+### Deleting an account, and why the order of a cascade is your problem
+
+`DELETE /users/me` exists because Apple requires in-app account deletion from
+any app that offers sign-up. It turned out to be the most interesting data
+modelling problem in the project so far.
+
+The naive implementation is one line: `prisma.user.delete({ where: { id } })`.
+Every relation from `User` is `onDelete: Cascade`, so Postgres walks the graph
+and removes the splits, the custom exercises and the sessions, and the
+sessions take their `SetLog`s with them. Except for one edge:
+
+```prisma
+exercise Exercise @relation(fields: [exerciseId], references: [id], onDelete: Restrict)
+```
+
+`SetLog.exercise` is `Restrict` on purpose — history must never lose the name
+of the lift it was logged against (Task 3). And `Restrict` does not care that
+the exercise is only being deleted as part of a cascade. If Postgres happens
+to reach the user's custom `Exercise` rows *before* the `SetLog` rows that
+reference them, the constraint fires and the whole delete is refused.
+
+The order in which a database applies sibling cascades is not something you
+get to specify. So the fix is to stop relying on it:
+
+```ts
+await this.prisma.$transaction([
+  this.prisma.workoutSession.deleteMany({ where: { userId } }),
+  this.prisma.user.delete({ where: { id: userId } }),
+]);
+```
+
+Deleting the sessions first takes every one of that user's `SetLog`s with
+them, so by the time the `User` row goes there is nothing left to reference
+the exercises. Two things make this safe:
+
+- **The array form of `$transaction` runs its operations in order, in one
+  database transaction.** Either both deletes happen or neither does, so a
+  failure halfway cannot leave an account with no history. (The other form,
+  `$transaction(async (tx) => ...)`, is for when later queries depend on
+  earlier results. Here they do not, so the array form is both shorter and
+  cheaper — it is a single round trip.)
+- **No other user's `SetLog` can reference this user's custom exercise.** An
+  exercise is only attachable if it is visible to the caller, which means
+  their own or a default-library one. So clearing *this* user's sessions
+  clears every row that could possibly block the cascade. That argument is
+  what makes `deleteMany({ where: { userId } })` sufficient rather than
+  merely likely to work.
+
+The thing worth internalising: **`onDelete` rules are declarative, but their
+interaction is not.** A `Restrict` anywhere in a graph makes every delete that
+reaches it order-dependent, and the fix is to do the dependent part yourself,
+inside a transaction, instead of hoping.
+
+The e2e test is built to fail if this is ever "simplified" back to one delete:
+the user it deletes has a session with sets logged against their own custom
+exercise, which is exactly the shape that trips the constraint.
+
+### Re-authentication, and a 401 that is not about the token
+
+The endpoint takes `{ password }` and verifies it again. The reasoning is
+worth stating because it is a pattern, not a one-off: **a token proves who you
+are, not that you are present.** For a read, or even for editing a set, the
+token is enough. For an irreversible action, you want evidence that the person
+holding the phone right now knows the password. GitHub does this before you
+delete a repository; so does every bank before a transfer.
+
+That produces an unusual shape: a `401` on a request whose token was perfectly
+valid. The status is still right — the request was not authorised to do this —
+but it means the mobile app cannot treat every 401 as "log out and show the
+login screen". It has to distinguish by endpoint.
+
+### A module cycle, and where a shared provider belongs
+
+`UsersService` needed `PasswordHasher` to verify the password. The binding
+lived in `AuthModule`:
+
+```ts
+{ provide: PasswordHasher, useClass: Argon2Hasher }
+```
+
+But `AuthModule` already imports `UsersModule`, so importing `AuthModule` from
+`UsersModule` is a circular dependency. Nest can be talked into tolerating one
+with `forwardRef()`, and that is almost always the wrong answer: a cycle means
+the module boundaries are describing something that is not actually a
+hierarchy.
+
+The fix is to notice that hashing does not belong to auth at all. It is a leaf
+capability both features use, so it becomes its own module:
+
+```ts
+@Module({
+  providers: [{ provide: PasswordHasher, useClass: Argon2Hasher }],
+  exports: [PasswordHasher],
+})
+export class HashingModule {}
+```
+
+Both `AuthModule` and `UsersModule` import it, neither imports the other, and
+the argon2 binding is still exactly one line in exactly one place.
+
+**Spring comparison:** this is the difference between a `@Bean` declared
+inside a feature's `@Configuration` and one hoisted into a shared
+`@Configuration` that several features `@Import`. In Spring you can get away
+with being sloppier, because the default component scan drops every bean into
+one application context and there are no module boundaries to violate. Nest's
+modules are real encapsulation — a provider is only injectable where it is
+exported and imported — which catches the design mistake. That strictness is
+the feature.
+
+### `NODE_ENV=production` means two different things
+
+The single most likely first-deploy failure, and a genuinely confusing one.
+The build command is:
+
+```
+npm ci --include=dev && npm run build
+```
+
+Why the flag? Because `NODE_ENV=production` is overloaded:
+
+- **The app** needs it. It is what switches on the CORS allowlist, JSON
+  logging instead of pretty-printing, and `trust proxy`.
+- **npm** reads the same variable and interprets it as "do not install
+  devDependencies".
+
+And everything that *performs* the build is a devDependency: the Nest CLI,
+TypeScript, and the Prisma CLI that `npm run build` calls for
+`prisma generate`. So with `NODE_ENV=production` set and no flag, the install
+succeeds, looks healthy, and the build then dies with `nest: not found`.
+
+`--include=dev` installs them for the build step only; `node dist/main` does
+not load any of them at runtime.
+
+The general lesson: an environment variable that both your code and your
+tooling read is a variable with two meanings, and they will eventually
+disagree.
+
+### Build-time versus run-time, and why migrations are neither
+
+A deploy has two phases with very different properties:
+
+| | Build | Run |
+|---|---|---|
+| Runs | once per deploy, maybe retried | continuously |
+| Has the devDependencies | yes | no |
+| Can be re-run without warning | **yes** | n/a |
+
+That last row is why `prisma migrate deploy` is not in `buildCommand`, which
+is where a lot of tutorials put it. Render re-runs a build on a retry, a
+redeploy and a rollback. A migration that executes on an unpredictable
+schedule against production is how data gets lost — and a *rollback* running
+a forward migration is a particularly nasty version of it.
+
+So migrations are a third thing: a deliberate, interactive, local act.
+`npm run db:prod:deploy` prints its target, refuses if it points at the dev
+project, and makes you type the project ref.
+
+### Redirecting the Prisma CLI at another database
+
+`prisma.config.ts` does `import "dotenv/config"` and reads
+`env("DIRECT_URL")`, so the CLI always targets `backend/.env`. There is no
+`--env-file` flag to point it elsewhere.
+
+The lever is a detail of dotenv worth remembering: **dotenv never overwrites a
+variable that is already set.** So the script parses `.env.production` itself
+and passes the values into the child process's environment:
+
+```ts
+spawnSync('npx prisma migrate deploy', {
+  shell: true,
+  env: { ...process.env, DIRECT_URL: directUrl, DATABASE_URL: databaseUrl },
+});
+```
+
+By the time `dotenv/config` runs inside `prisma.config.ts`, both variables are
+already populated, loading `.env` is a no-op for them, and
+`env("DIRECT_URL")` resolves to production. The child inherits the
+redirection; the parent process never has the production credentials in its
+own `process.env` at all, because the script uses `dotenv.parse` (which
+returns an object) rather than `dotenv.config` (which mutates the
+environment).
+
+Two related habits in that script:
+
+- **Secrets go through the environment, never through `argv`.** A command-line
+  argument is visible in `ps` output and lands in shell history. An
+  environment variable passed to a specific child is not.
+- **Identify a database by its identity, not its address.** The task asked for
+  a guard that refuses if the prod host matches the dev host. That is wrong
+  for Supabase: every project in a region shares one pooler hostname
+  (`aws-1-ap-southeast-1.pooler.supabase.com`), so a host check would refuse
+  a perfectly good prod project that happens to sit in the same region as dev,
+  and refuse it permanently. The **project ref** (in the pooler username,
+  `postgres.<ref>`) is the real identity. Finding the right key to compare on
+  is most of the work in a guard like this.
+
+### The two poolers, and why migrations need the slow one
+
+Supabase offers the same database on two ports and they are not
+interchangeable:
+
+- **6543, the transaction pooler.** Hands a connection back to the pool after
+  every statement. Excellent for a web app with many short queries, which is
+  why it is `DATABASE_URL`. It cannot hold session-level state — prepared
+  statements, advisory locks, `SET` — because the next statement may land on a
+  different physical connection.
+- **5432, the session pooler.** One connection for the length of the session.
+  This is `DIRECT_URL`, used only by the Prisma CLI.
+
+Migrations need the second one, because DDL and the advisory lock Prisma takes
+to stop two concurrent migrations are exactly the session-level state the
+transaction pooler cannot keep. Pointing migrations at 6543 produces hangs and
+confusing errors rather than a clean refusal, so the script warns when
+`DIRECT_URL` is not on 5432.
+
+### Infrastructure as code, even for one service
+
+`render.yaml` does nothing a few minutes of clicking could not. It is worth
+having for the same reasons migrations live in the repo: the configuration is
+reviewable in a diff, it is reproducible if the service is ever recreated, and
+the *reasons* can live next to the values as comments. "Why is the build
+command like that?" is answered in the file rather than in somebody's memory.
+
+Two fields worth knowing:
+
+- `autoDeployTrigger: checksPass` — deploy only when the branch's CI checks are
+  green, rather than on every commit. (It replaces the deprecated
+  `autoDeploy: true/false`.) On a single free instance this matters more than
+  it sounds: a broken push would otherwise take the live API down for a cold
+  start plus a failed health check.
+- `generateValue: true` on `JWT_SECRET` — the platform mints a random
+  256-bit value, stores it encrypted, and never shows it to anyone. This is
+  strictly better than generating one yourself: **a secret that was never
+  pasted into a terminal, a chat window or a password manager cannot leak from
+  any of them.** The flip side is that it is now unrecoverable, which is fine
+  because nothing needs to recover it — rotating means generating a new one.
+
+### What a smoke test is for
+
+There is already an e2e suite: 147 tests, real HTTP, real database. So what
+does a 12-step script add?
+
+They answer different questions. **The e2e suite asks "is the logic correct?"
+The smoke test asks "is *this URL* serving that logic?"** A passing test suite
+is entirely compatible with a deployment that is broken because the build
+shipped an old commit, an env var is missing, the migrations did not run, the
+seed did not run, or a proxy in front of the app is mangling bodies. Those are
+deployment facts, and only a request to the real URL can check them.
+
+Which is why the single most valuable assertion in it is the dullest:
+
+```ts
+check(defaults.length === 35, `expected 35 default exercises, found ${defaults.length}`);
+```
+
+A fresh production database with migrations applied but no seed returns `0`
+there, and every other endpoint still works. Nothing in the unit or e2e suites
+can catch that, because they run against a database that was seeded long ago.
+
+Two design points. **Cleanup goes in a `finally`**, so a run that fails at
+step 7 still deletes its account and never litters production. And the cleanup
+step *is* a test — it exercises `DELETE /users/me`, so the hardest-to-test
+endpoint gets covered on every live run.
+
+### Free-tier realities, and documenting them honestly
+
+Two separate dormancy problems, which are easy to conflate:
+
+| | Render free instance | Supabase free project |
+|---|---|---|
+| Idle before it sleeps | 15 minutes | days |
+| Wake-up | automatic, ~1 minute | **manual dashboard click** |
+
+The manual part is what makes the Supabase one worth automating: the API
+cannot wake its own database, so a quiet fortnight means the demo is broken
+until someone notices. A workflow that pings `/health` every three days is
+real database activity (it runs `SELECT 1`), so the pause timer never expires.
+
+The Render cold start is deliberately *not* worked around. Pinging every 10
+minutes to fake an always-on instance would be ~4,300 Actions runs a month and
+plainly against the spirit of the plan. So it is documented instead — in the
+README for visitors, with a 90-second wait in the smoke test, and as a note
+that the mobile app needs a generous first-request timeout.
+
+Writing that down as "this is a free-tier workaround, here is what it does not
+do, delete it when the project is on a paid plan" is better engineering than
+quietly adding a cron job. A workaround nobody records becomes load-bearing
+infrastructure nobody understands.
+
+### Knowing what the docs do not say
+
+Two things could not be answered from Render's documentation, and the useful
+skill was noticing rather than assuming:
+
+- **Does `.node-version` get read from `rootDir` or from the repo root?** The
+  docs only say "the root of your repo". `backend/.node-version` may therefore
+  be ignored entirely. Rather than depend on undocumented behaviour, the
+  blueprint sets `NODE_VERSION`, which is documented as the highest-precedence
+  source, and the ambiguity stops mattering.
+- **How many proxy hops sit in front of the app?** Not documented at all. The
+  code has `app.set('trust proxy', 1)`, and that number decides whether the
+  rate limiter keys on the real client IP or on a Render-internal address. Too
+  low and everyone shares one bucket; too high and a client can spoof
+  `X-Forwarded-For` to reset its own limit. An undocumented number that
+  security depends on has to be measured against the real deployment, not
+  guessed — which is why verifying it is its own step.
