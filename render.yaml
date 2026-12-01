@@ -1,0 +1,134 @@
+# Render Blueprint - infrastructure as code for the LiftLog API.
+#
+# Render reads this file when you create a Blueprint from the repo
+# (Dashboard -> New -> Blueprint) and on every later push to `main`. Keeping
+# the service definition here rather than clicking it together in the
+# dashboard means the deploy is reviewable, diffable and reproducible - the
+# same argument as for migrations living in the repo.
+#
+# Spec: https://render.com/docs/blueprint-spec
+#
+# What is deliberately NOT here: the database. Postgres is Supabase, not
+# Render, so DATABASE_URL is injected as a dashboard secret (see below) and
+# migrations are run from a laptop with `npm run db:prod:deploy`, never by
+# the build. A build that migrates is a build that can corrupt production
+# when it is retried.
+
+services:
+  - type: web
+    name: liftlog-api
+    runtime: node
+
+    # Closest region to the Philippines of the five Render offers
+    # (oregon, ohio, virginia, frankfurt, singapore). Cannot be changed
+    # after creation - the service has to be recreated to move.
+    region: singapore
+
+    plan: free
+
+    # Monorepo: the repo root holds CLAUDE.md, README.md and render.yaml,
+    # and the API lives one level down. Every command below runs with this
+    # as the working directory.
+    rootDir: backend
+
+    branch: main
+
+    # Deploy only once GitHub's checks on the branch are green, instead of
+    # on every push. `checksPass` is the current field; the older
+    # `autoDeploy: true/false` is deprecated and means commit/off.
+    #
+    # This matters more than it looks on a free instance: a broken push
+    # would otherwise take the live API down for the length of a cold start
+    # plus a failed health check, and backend-ci.yml already runs the build,
+    # the lint and all 228 unit tests.
+    autoDeployTrigger: checksPass
+
+    # --include=dev is the load-bearing flag here.
+    #
+    # NODE_ENV=production is set below (the app needs it: it switches on the
+    # CORS allowlist, JSON logging and trust proxy). But `npm ci` reads the
+    # same variable and skips devDependencies when it is "production" - and
+    # everything that *performs* the build is a devDependency: the Nest CLI,
+    # TypeScript, and the Prisma CLI that `npm run build` calls for
+    # `prisma generate`. Without the flag the install succeeds and the build
+    # then fails with "nest: not found".
+    #
+    # The devDependencies are only present for the build step; they are not
+    # loaded by `node dist/main` at runtime.
+    buildCommand: npm ci --include=dev && npm run build
+
+    # Plain `node dist/main` - no Nest CLI, no ts-node, no transpiling at
+    # boot. Faster to start, which is worth real money on a plan whose
+    # instances cold-start on demand.
+    startCommand: npm run start:prod
+
+    # Render polls this and will not route traffic to an instance that fails
+    # it. /health does a real `SELECT 1`, so it answers 503 rather than 200
+    # when Supabase is unreachable - which means a *paused* Supabase project
+    # fails the deploy instead of shipping an API that 500s on every query.
+    # That is the behaviour we want, but it is a confusing first symptom;
+    # docs/DEPLOY.md spells it out.
+    healthCheckPath: /health
+
+    envVars:
+      # Every value is quoted on purpose: unquoted, YAML would hand Render
+      # the boolean true and the integers 24 and 5 rather than strings, and
+      # an env var is a string by definition. env.validation.ts coerces
+      # either way, but the file should not depend on that.
+      #
+      # Highest-precedence way to pin Node (NODE_VERSION, then
+      # .node-version, then .nvmrc, then engines.node).
+      #
+      # Set explicitly because of a genuine ambiguity: backend/.node-version
+      # exists and says 24, but Render's docs only promise to read
+      # .node-version from "the root of your repo" and do not say whether
+      # rootDir changes that. Rather than depend on undocumented behaviour -
+      # or on Render's current default happening to be a 24.x - this states
+      # it. Major only, so security patches arrive without a commit.
+      - key: NODE_VERSION
+        value: "24"
+
+      - key: NODE_ENV
+        value: production
+
+      # On in production on purpose: the live Swagger UI is this project's
+      # demo. Flip it to false in the dashboard to turn the docs off without
+      # a redeploy.
+      - key: SWAGGER_ENABLED
+        value: "true"
+
+      # Supabase caps connections per project across every client, so a
+      # small pool leaves room for migrations, the dashboard and a second
+      # instance. Five is ample for one free instance: requests are short.
+      - key: DB_POOL_MAX
+        value: "5"
+
+      # Render generates a random base64-encoded 256-bit value (44
+      # characters, comfortably past the 32-character floor in
+      # env.validation.ts) on first deploy and stores it encrypted.
+      #
+      # Nobody - including me - ever sees it, which is the point: a secret
+      # that was never pasted into a terminal, a chat or a password manager
+      # cannot leak from any of them. It also guarantees prod tokens are not
+      # signed with the dev secret from backend/.env.
+      #
+      # It is stable across deploys. Replacing it is an explicit dashboard
+      # action and logs every user out; see docs/DEPLOY.md.
+      - key: JWT_SECRET
+        generateValue: true
+
+      # sync: false means "Render prompts for this in the dashboard and
+      # never stores it in git". The prod Supabase pooler URL contains the
+      # database password, so it cannot live in this file.
+      #
+      # Use the *transaction* pooler on port 6543 with ?pgbouncer=true -
+      # the runtime connection. DIRECT_URL (session pooler, 5432) is
+      # deliberately absent: it is only for the Prisma CLI, which runs from
+      # a laptop, and env.validation.ts has it optional for exactly this.
+      - key: DATABASE_URL
+        sync: false
+
+      # Not set: PORT (Render injects it, and ConfigService reads it) and
+      # CORS_ORIGINS (unset fails closed in production - no browser origin
+      # is allowed. The Expo app is unaffected: React Native sends no
+      # preflight. Add it in the dashboard if a web client ever appears).
