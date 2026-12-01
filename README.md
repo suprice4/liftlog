@@ -1,13 +1,6 @@
 # LiftLog
 
-[![Backend CI](https://github.com/suprice4/FitnessTracker/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/suprice4/FitnessTracker/actions/workflows/backend-ci.yml)
-
-<!--
-Badge URL format:
-  https://github.com/<owner>/<repo>/actions/workflows/<workflow-file>/badge.svg
-Replace OWNER above with your GitHub username (both the image and the link).
-The repo name and workflow file are already correct.
--->
+[![Backend CI](https://github.com/suprice4/liftlog/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/suprice4/liftlog/actions/workflows/backend-ci.yml)
 
 LiftLog is a mobile gym tracker. You define a workout split (push/pull/legs,
 upper/lower, whatever you run), start a session from one of its days, and log

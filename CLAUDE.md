@@ -106,12 +106,12 @@ FitnessTracker/          ← git root (monorepo)
 ### Notes carried forward
 - NestJS 12 is ESM-only, so Jest runs via `node --experimental-vm-modules` and `jest.config.ts` maps `.js` specifiers back to `.ts` for the generated Prisma client.
 - TypeScript 6 requires an explicit `rootDir`: it is `.` in `tsconfig.json` (for ts-jest) and `./src` in `tsconfig.build.json` (so `dist/` stays flat for `node dist/main`).
-- Repo is local only; the GitHub remote is not set up yet.
+- Remote is `origin` -> https://github.com/suprice4/liftlog.git (note: the GitHub repo is named **liftlog**, while the local folder and the monorepo root are `FitnessTracker`). `main` tracks `origin/main`; CI runs on GitHub Actions.
 - Auth conventions for every later task: take the user from `@CurrentUser()`, add `@ApiBearerAuth('bearer')` to protected routes, and do not add `@Public()` to anything that touches user data.
 - Throttler storage is in-memory, so the rate limit is per instance. Needs Redis if we ever run more than one Render instance. The same is true of `MemoryLoginAttemptStore`.
 - Express-level setup (helmet, body limit, CORS, Swagger) lives in `src/bootstrap.ts` as `configureApp()`, and the `ValidationPipe`, exception filter and timeout interceptor are `APP_PIPE`/`APP_FILTER`/`APP_INTERCEPTOR` providers in `app.module.ts`. e2e specs call `configureApp()` so they exercise the real configuration; never re-declare the pipe in a test.
 - `ThrottlerGuard` is registered as `{ provide: APP_GUARD, useExisting: ThrottlerGuard }` so an e2e test can override it by its own token. `security.e2e-spec.ts` depends on that to test the per-account lockout without the per-IP limit answering first.
-- The badge in the root README has `OWNER` as a placeholder; replace it with the GitHub username once the remote exists.
+- The root README CI badge points at `suprice4/liftlog` (not `suprice4/FitnessTracker` - that repo does not exist). Any future badge or repo URL must use the `liftlog` repo name.
 - Exercise visibility is one helper, `ExercisesService.findVisibleOrFail`, built on `OR: [{ userId: null }, { userId }]`. Reuse that shape for every later resource, and keep 404-not-403 for rows the caller should not know exist.
 - `ExercisesService` is exported from `ExercisesModule` so Splits can check that an exercise is visible to the user before attaching it to a split day.
 - The seed runs through `tsx` (a devDependency), not `ts-node`: the generated Prisma client imports its own files with `.js` specifiers while the files on disk are `.ts`, and ts-node cannot resolve that.
