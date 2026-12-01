@@ -44,6 +44,83 @@ export const MAX_SETS_PER_SESSION = 200;
 
 const SESSION_NOT_FOUND = 'Session not found';
 const SET_NOT_FOUND = 'Set not found';
+const SET_ID_IN_USE = 'Set id already used';
+
+/**
+ * Prisma's known-request errors carry a stable `code`. Matched by shape here
+ * for the same reason AllExceptionsFilter does it: the generated client is
+ * ESM and regenerated on every install, and a plain object keeps the unit
+ * test honest.
+ */
+interface PrismaKnownError {
+  code: string;
+  meta?: unknown;
+}
+
+function isPrismaKnownError(error: unknown): error is PrismaKnownError {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof (error as { code: unknown }).code === 'string'
+  );
+}
+
+/**
+ * Which unique constraint did a P2002 come from?
+ *
+ * Prisma 7 behind `@prisma/adapter-pg` does **not** fill in `meta.target`;
+ * it passes the driver's error through, with the violated index's name at
+ * `meta.driverAdapterError.cause.constraint.index` (captured from the live
+ * database, not guessed). `meta.target` is still read as a fallback for the
+ * non-adapter path and for whatever a future version does.
+ *
+ * Returns the constraint's name, or '' when the shape is unrecognised.
+ */
+function uniqueConstraintName(error: unknown): string {
+  if (!isPrismaKnownError(error) || error.code !== 'P2002') {
+    return '';
+  }
+
+  const meta = error.meta as
+    | {
+        target?: unknown;
+        driverAdapterError?: {
+          cause?: { constraint?: { index?: unknown } };
+        };
+      }
+    | undefined;
+
+  const index = meta?.driverAdapterError?.cause?.constraint?.index;
+  if (typeof index === 'string') {
+    return index;
+  }
+
+  const target = meta?.target;
+  if (Array.isArray(target)) {
+    return target.join(',');
+  }
+  return typeof target === 'string' ? target : '';
+}
+
+/**
+ * True for a unique violation caused by the *primary key* - a
+ * client-supplied set id that is already taken - and false for the
+ * (sessionId, exerciseId, setNumber) one, which is the append race and has
+ * to keep its own error.
+ *
+ * SetLog has exactly those two unique constraints, so "names setNumber" is
+ * enough to tell them apart under either error shape; an unrecognised shape
+ * is treated as not-the-id, so the error bubbles unchanged rather than being
+ * relabelled on a guess.
+ */
+function isSetIdCollision(error: unknown): boolean {
+  const name = uniqueConstraintName(error);
+  if (name === '') {
+    return false;
+  }
+  return !name.includes('setNumber');
+}
 
 export interface SessionDetailWithPlan extends SessionDetailView {
   /**
@@ -52,6 +129,15 @@ export interface SessionDetailWithPlan extends SessionDetailView {
    * a field the app would have to ignore.
    */
   plan?: SplitDayExerciseView[];
+}
+
+export interface AddSetResult {
+  /**
+   * False when the request was recognised as a retry of one already applied,
+   * which is what the controller turns into a 200 instead of a 201.
+   */
+  created: boolean;
+  session: SessionDetailWithPlan;
 }
 
 export interface SessionPage {
@@ -301,9 +387,14 @@ export class SessionsService {
     userId: string,
     sessionId: string,
     dto: CreateSetDto,
-  ): Promise<SessionDetailWithPlan> {
+  ): Promise<AddSetResult> {
     await this.assertSessionOrFail(userId, sessionId);
     await this.exercises.assertUsableInPlan(userId, [dto.exerciseId]);
+
+    // Before doing anything: has this exact request already been applied?
+    if (dto.id !== undefined && (await this.isReplay(userId, sessionId, dto))) {
+      return { created: false, session: await this.findOne(userId, sessionId) };
+    }
 
     const [sessionTotal, perExercise] = await Promise.all([
       this.prisma.setLog.count({ where: { sessionId } }),
@@ -326,24 +417,110 @@ export class SessionsService {
       );
     }
 
-    await this.prisma.setLog.create({
-      data: {
-        sessionId,
-        exerciseId: dto.exerciseId,
-        // 1-based: "set 1" is what a lifter calls the first one.
-        setNumber: (perExercise._max.setNumber ?? 0) + 1,
-        weight: dto.weight,
-        reps: dto.reps,
-        rpe: dto.rpe ?? null,
-        isWarmup: dto.isWarmup ?? false,
-      },
-      select: { id: true },
-    });
+    try {
+      await this.prisma.setLog.create({
+        data: {
+          // Present only when the client supplied an idempotency key;
+          // otherwise Prisma's uuid default applies as before.
+          ...(dto.id !== undefined ? { id: dto.id } : {}),
+          sessionId,
+          exerciseId: dto.exerciseId,
+          // 1-based: "set 1" is what a lifter calls the first one.
+          setNumber: (perExercise._max.setNumber ?? 0) + 1,
+          weight: dto.weight,
+          reps: dto.reps,
+          rpe: dto.rpe ?? null,
+          isWarmup: dto.isWarmup ?? false,
+        },
+        select: { id: true },
+      });
+    } catch (error) {
+      /**
+       * The one justified service-level catch of a Prisma error in this
+       * codebase (CLAUDE.md says to let them bubble to
+       * AllExceptionsFilter). It is justified because the error is not an
+       * error here: two identical retries can arrive at the same moment,
+       * both pass the `isReplay` check above - which is a read, so it cannot
+       * be atomic with the insert - and then one of them loses on the
+       * primary key. That loser is a *successful* retry, and the filter
+       * cannot know it, because deciding needs a second look at the row that
+       * won. So: on a collision on the id specifically, re-run the
+       * comparison. Same answer either way round, which is what idempotent
+       * means.
+       */
+      if (dto.id === undefined || !isSetIdCollision(error)) {
+        throw error;
+      }
+      if (await this.isReplay(userId, sessionId, dto)) {
+        return {
+          created: false,
+          session: await this.findOne(userId, sessionId),
+        };
+      }
+      // The id exists but is not ours to compare - another user's row. One
+      // generic 409, identical to the "different payload" one, so the
+      // response says nothing about whose it is.
+      throw new ConflictException(SET_ID_IN_USE);
+    }
 
     // The whole session comes back rather than the one set: the active
     // workout screen has to re-render totals and the "last time" comparison
     // anyway, and one response saves the app a round trip after every tap.
-    return this.findOne(userId, sessionId);
+    return { created: true, session: await this.findOne(userId, sessionId) };
+  }
+
+  /**
+   * Has this exact set already been logged under the client's idempotency
+   * key?
+   *
+   * Returns true for a retry (same id, same session, same numbers), throws a
+   * 409 when the id is this user's but means something else, and returns
+   * false when the id is unknown *to this user* - in which case the insert
+   * below decides, and the database is the thing that knows whether the id is
+   * taken globally.
+   *
+   * The lookup is scoped to `session: { userId }` on purpose: it is never
+   * allowed to read another user's row, so no comparison this method makes
+   * can depend on another user's data. The only thing a caller can learn
+   * about somebody else's id is the generic 409 that the insert's collision
+   * produces, which is unavoidable - the id is a primary key.
+   */
+  private async isReplay(
+    userId: string,
+    sessionId: string,
+    dto: CreateSetDto,
+  ): Promise<boolean> {
+    const existing = await this.prisma.setLog.findFirst({
+      where: { id: dto.id, session: { userId } },
+      select: {
+        sessionId: true,
+        exerciseId: true,
+        weight: true,
+        reps: true,
+        rpe: true,
+        isWarmup: true,
+      },
+    });
+
+    if (!existing) {
+      return false;
+    }
+
+    // The absent-field defaults have to match what `create` writes, or a
+    // retry that omitted `rpe` would look like a different payload.
+    const same =
+      existing.sessionId === sessionId &&
+      existing.exerciseId === dto.exerciseId &&
+      existing.weight === dto.weight &&
+      existing.reps === dto.reps &&
+      existing.rpe === (dto.rpe ?? null) &&
+      existing.isWarmup === (dto.isWarmup ?? false);
+
+    if (!same) {
+      throw new ConflictException(SET_ID_IN_USE);
+    }
+
+    return true;
   }
 
   /**

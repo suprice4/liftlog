@@ -44,6 +44,9 @@ describe('Sessions (e2e)', () => {
   const userA = { email: `se-a+${stamp}@liftlog.test`, id: '', token: '' };
   const userB = { email: `se-b+${stamp}@liftlog.test`, id: '', token: '' };
   const userC = { email: `se-c+${stamp}@liftlog.test`, id: '', token: '' };
+  // Only used by the idempotency block, so finishing sessions there cannot
+  // disturb another block's history assertions.
+  const userD = { email: `se-d+${stamp}@liftlog.test`, id: '', token: '' };
 
   let bench = '';
   let overheadPress = '';
@@ -142,6 +145,7 @@ describe('Sessions (e2e)', () => {
     await registerUser(userA);
     await registerUser(userB);
     await registerUser(userC);
+    await registerUser(userD);
 
     const library = await request(app.getHttpServer())
       .get('/exercises')
@@ -203,7 +207,7 @@ describe('Sessions (e2e)', () => {
     // sets could be refused depending on the order Postgres applies the
     // cascades; removing the history explicitly makes the cleanup
     // deterministic.
-    for (const user of [userA, userB, userC]) {
+    for (const user of [userA, userB, userC, userD]) {
       if (user.id) {
         await prisma.workoutSession.deleteMany({ where: { userId: user.id } });
         await users.deleteById(user.id);
@@ -574,6 +578,142 @@ describe('Sessions (e2e)', () => {
   });
 
   // ----------------------------------------------------------- 2. snapshot
+
+  // --------------------------------------- 1b. idempotent set logging (A)
+
+  /**
+   * Part A of Task 7. The scenario is the real one: the phone sends the set,
+   * the response is lost on gym Wi-Fi, the app retries the *same* request.
+   * Without a client-generated id that produces two sets; with one it must
+   * produce exactly one, and the retry must still get the session back so the
+   * UI can render.
+   */
+  describe('idempotent set logging', () => {
+    let idemSessionId = '';
+    const clientSetId = '0e1ba1de-0000-4000-8000-00000000f00d';
+    const body = {
+      id: clientSetId,
+      exerciseId: '',
+      weight: 80,
+      reps: 5,
+      rpe: 9,
+      isWarmup: false,
+    };
+
+    it('starts a freestyle session for user D', async () => {
+      const response = await request(app.getHttpServer())
+        .post('/sessions')
+        .set(asUser(userD))
+        .send({})
+        .expect(201);
+
+      idemSessionId = response.body.id as string;
+      body.exerciseId = bench;
+    }, 30_000);
+
+    it('creates the set with the id the client chose', async () => {
+      const response = await request(app.getHttpServer())
+        .post(`/sessions/${idemSessionId}/sets`)
+        .set(asUser(userD))
+        .send(body)
+        .expect(201);
+
+      const group = groupFor(response.body as SessionDetail, bench);
+      expect(group.sets).toHaveLength(1);
+      expect(group.sets[0].id).toBe(clientSetId);
+    }, 30_000);
+
+    it('answers the identical retry with 200 and still one set', async () => {
+      const response = await request(app.getHttpServer())
+        .post(`/sessions/${idemSessionId}/sets`)
+        .set(asUser(userD))
+        .send(body)
+        // 200, not 201: nothing was created.
+        .expect(200);
+
+      const group = groupFor(response.body as SessionDetail, bench);
+      expect(group.sets).toHaveLength(1);
+      expect(group.sets[0].setNumber).toBe(1);
+      expect((response.body as SessionDetail).workingSetCount).toBe(1);
+    }, 30_000);
+
+    it('409s when the same id comes back with different numbers', async () => {
+      await request(app.getHttpServer())
+        .post(`/sessions/${idemSessionId}/sets`)
+        .set(asUser(userD))
+        .send({ ...body, reps: 6 })
+        .expect(409);
+    }, 30_000);
+
+    it("409s when the id is reused in another of D's sessions", async () => {
+      await request(app.getHttpServer())
+        .post(`/sessions/${idemSessionId}/finish`)
+        .set(asUser(userD))
+        .expect(200);
+
+      const second = await request(app.getHttpServer())
+        .post('/sessions')
+        .set(asUser(userD))
+        .send({})
+        .expect(201);
+      const secondId = second.body.id as string;
+
+      await request(app.getHttpServer())
+        .post(`/sessions/${secondId}/sets`)
+        .set(asUser(userD))
+        .send(body)
+        .expect(409);
+
+      await request(app.getHttpServer())
+        .delete(`/sessions/${secondId}`)
+        .set(asUser(userD))
+        .expect(204);
+    }, 60_000);
+
+    it("409s for user A reusing D's id, without saying whose it is", async () => {
+      const started = await request(app.getHttpServer())
+        .post('/sessions')
+        .set(asUser(userA))
+        .send({})
+        .expect(201);
+      const aSessionId = started.body.id as string;
+
+      const response = await request(app.getHttpServer())
+        .post(`/sessions/${aSessionId}/sets`)
+        .set(asUser(userA))
+        .send(body)
+        .expect(409);
+
+      // The same generic message B got for a payload mismatch: nothing in it
+      // distinguishes "yours, different" from "somebody else's".
+      expect(response.body.message).toBe('Set id already used');
+
+      await request(app.getHttpServer())
+        .delete(`/sessions/${aSessionId}`)
+        .set(asUser(userA))
+        .expect(204);
+    }, 60_000);
+
+    it('rejects a non-UUID id with a 400', async () => {
+      const started = await request(app.getHttpServer())
+        .post('/sessions')
+        .set(asUser(userD))
+        .send({})
+        .expect(201);
+      const id = started.body.id as string;
+
+      await request(app.getHttpServer())
+        .post(`/sessions/${id}/sets`)
+        .set(asUser(userD))
+        .send({ ...body, id: 'not-a-uuid' })
+        .expect(400);
+
+      await request(app.getHttpServer())
+        .delete(`/sessions/${id}`)
+        .set(asUser(userD))
+        .expect(204);
+    }, 60_000);
+  });
 
   describe('history outliving the plan', () => {
     it('keeps the day name after the split day is deleted', async () => {

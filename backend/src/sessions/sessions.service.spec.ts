@@ -33,6 +33,7 @@ const SET_ID = '33333333-3333-4333-8333-333333333333';
 const SET_ID_2 = '44444444-4444-4444-8444-444444444444';
 const SET_ID_3 = '55555555-5555-4555-8555-555555555555';
 const EXERCISE_ID = '66666666-6666-4666-8666-666666666666';
+const CLIENT_SET_ID = '77777777-7777-4777-8777-777777777777';
 
 const startedAt = new Date('2026-11-30T17:00:00.000Z');
 const endedAt = new Date('2026-11-30T18:05:00.000Z');
@@ -68,6 +69,32 @@ function detailRow(overrides: Record<string, unknown> = {}) {
     notes: null,
     setLogs: [setRow()],
     ...overrides,
+  };
+}
+
+/**
+ * The exact shape Prisma 7 + @prisma/adapter-pg throws for a unique
+ * violation: no `meta.target`, the constraint's index name buried in the
+ * driver adapter's cause. Captured from the live database rather than
+ * guessed, because telling a primary-key collision apart from the
+ * (sessionId, exerciseId, setNumber) one is the whole point of the check it
+ * feeds.
+ */
+function uniqueViolation(index: string) {
+  return {
+    code: 'P2002',
+    meta: {
+      driverAdapterError: {
+        name: 'DriverAdapterError',
+        cause: {
+          originalCode: '23505',
+          kind: 'UniqueConstraintViolation',
+          constraint: { index },
+          table: 'SetLog',
+        },
+      },
+      modelName: 'SetLog',
+    },
   };
 }
 
@@ -435,6 +462,171 @@ describe('SessionsService', () => {
       });
 
       expect(setLog.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  /**
+   * Part A of Task 7: the client may generate the set's id so that a retry
+   * over bad gym Wi-Fi cannot create a duplicate set.
+   *
+   * These tests assert the three outcomes and the race, because the whole
+   * point of the feature is what happens when the *same* request arrives
+   * twice - which is exactly the case a happy-path test never covers.
+   */
+  describe('addSet with a client-generated id', () => {
+    const payload = {
+      id: CLIENT_SET_ID,
+      exerciseId: EXERCISE_ID,
+      weight: 62.5,
+      reps: 8,
+      rpe: 8.5,
+      isWarmup: false,
+    };
+
+    function storedSet(overrides: Record<string, unknown> = {}) {
+      return {
+        sessionId: SESSION_ID,
+        exerciseId: EXERCISE_ID,
+        weight: 62.5,
+        reps: 8,
+        rpe: 8.5,
+        isWarmup: false,
+        ...overrides,
+      };
+    }
+
+    beforeEach(() => {
+      workoutSession.findFirst
+        .mockResolvedValueOnce({ id: SESSION_ID })
+        .mockResolvedValue(detailRow());
+      setLog.create.mockResolvedValue({ id: CLIENT_SET_ID });
+    });
+
+    it('creates the set with the id the client chose', async () => {
+      setLog.findFirst.mockResolvedValue(null);
+
+      const result = await service.addSet(USER_ID, SESSION_ID, payload);
+
+      expect(result.created).toBe(true);
+      expect(setLog.create.mock.calls[0][0].data).toMatchObject({
+        id: CLIENT_SET_ID,
+        setNumber: 1,
+      });
+    });
+
+    it('looks the id up scoped to the user, never globally', async () => {
+      setLog.findFirst.mockResolvedValue(null);
+
+      await service.addSet(USER_ID, SESSION_ID, payload);
+
+      expect(setLog.findFirst.mock.calls[0][0].where).toEqual({
+        id: CLIENT_SET_ID,
+        session: { userId: USER_ID },
+      });
+    });
+
+    it('treats an identical repeat as a retry: nothing created, created=false', async () => {
+      setLog.findFirst.mockResolvedValue(storedSet());
+
+      const result = await service.addSet(USER_ID, SESSION_ID, payload);
+
+      expect(result.created).toBe(false);
+      expect(setLog.create).not.toHaveBeenCalled();
+      expect(result.session.id).toBe(SESSION_ID);
+    });
+
+    it('treats an absent rpe and an absent isWarmup as null/false when comparing', async () => {
+      setLog.findFirst.mockResolvedValue(
+        storedSet({ rpe: null, isWarmup: false }),
+      );
+
+      const result = await service.addSet(USER_ID, SESSION_ID, {
+        id: CLIENT_SET_ID,
+        exerciseId: EXERCISE_ID,
+        weight: 62.5,
+        reps: 8,
+      });
+
+      expect(result.created).toBe(false);
+    });
+
+    it('409s when the same id arrives with a different payload', async () => {
+      setLog.findFirst.mockResolvedValue(storedSet({ reps: 10 }));
+
+      await expect(
+        service.addSet(USER_ID, SESSION_ID, payload),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(setLog.create).not.toHaveBeenCalled();
+    });
+
+    it('409s when the id is already used in another of this user’s sessions', async () => {
+      setLog.findFirst.mockResolvedValue(
+        storedSet({ sessionId: OTHER_SESSION_ID }),
+      );
+
+      await expect(
+        service.addSet(USER_ID, SESSION_ID, payload),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(setLog.create).not.toHaveBeenCalled();
+    });
+
+    it('turns the P2002 race into a 200 when the winner wrote the same set', async () => {
+      // Two identical retries in flight: the first check saw nothing, the
+      // other request inserted, our insert loses on the primary key.
+      setLog.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue(storedSet());
+      setLog.create.mockRejectedValue(uniqueViolation('SetLog_pkey'));
+
+      const result = await service.addSet(USER_ID, SESSION_ID, payload);
+
+      expect(result.created).toBe(false);
+      expect(setLog.findFirst).toHaveBeenCalledTimes(2);
+    });
+
+    it('409s on the P2002 race when the id belongs to somebody else', async () => {
+      setLog.findFirst.mockResolvedValue(null);
+      setLog.create.mockRejectedValue(uniqueViolation('SetLog_pkey'));
+
+      await expect(
+        service.addSet(USER_ID, SESSION_ID, payload),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('lets a setNumber race bubble instead of blaming the id', async () => {
+      setLog.findFirst.mockResolvedValue(null);
+      setLog.create.mockRejectedValue(
+        uniqueViolation('SetLog_sessionId_exerciseId_setNumber_key'),
+      );
+
+      await expect(
+        service.addSet(USER_ID, SESSION_ID, payload),
+      ).rejects.toMatchObject({ code: 'P2002' });
+    });
+
+    it('also understands the plain meta.target shape', async () => {
+      setLog.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue(storedSet());
+      setLog.create.mockRejectedValue({
+        code: 'P2002',
+        meta: { target: ['id'] },
+      });
+
+      const result = await service.addSet(USER_ID, SESSION_ID, payload);
+
+      expect(result.created).toBe(false);
+    });
+
+    it('does not look an id up at all when the client sent none', async () => {
+      await service.addSet(USER_ID, SESSION_ID, {
+        exerciseId: EXERCISE_ID,
+        weight: 60,
+        reps: 8,
+      });
+
+      expect(setLog.findFirst).not.toHaveBeenCalled();
+      expect(setLog.create.mock.calls[0][0].data.id).toBeUndefined();
     });
   });
 

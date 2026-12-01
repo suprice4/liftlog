@@ -8,6 +8,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Res,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -23,6 +24,7 @@ import {
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { CurrentUserData } from '../auth/types/jwt-payload';
 import { ErrorResponseDto } from '../common/dto/error-response.dto';
+import type { Response } from 'express';
 import { CreateSetDto } from './dto/create-set.dto';
 import { SessionDetailResponseDto } from './dto/session-responses.dto';
 import { UpdateSetDto } from './dto/update-set.dto';
@@ -58,24 +60,39 @@ export class SessionSetsController {
   constructor(private readonly sessions: SessionsService) {}
 
   @Post()
-  @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: 'Log a set.',
     description:
-      'Appended as setNumber = max + 1 for that exercise in that session; the client never sends a number. The exercise does not have to be on the session’s split day - adding a lift mid-workout is normal - but it must be one the user can see and not archived, otherwise 404. Returns the updated session.',
+      'Appended as setNumber = max + 1 for that exercise in that session; the client never sends a number. The exercise does not have to be on the session’s split day - adding a lift mid-workout is normal - but it must be one the user can see and not archived, otherwise 404. Returns the updated session.\n\n**Retries:** send an optional client-generated `id` (see the body schema) to make the request idempotent. A recognised retry returns **200** and creates nothing; a new set returns **201**.',
   })
-  @ApiCreatedResponse({ type: SessionDetailResponseDto })
+  @ApiCreatedResponse({
+    description: 'The set was created.',
+    type: SessionDetailResponseDto,
+  })
+  @ApiOkResponse({
+    description:
+      'This request had already been applied (same `id`, same payload): nothing was created and the current session is returned.',
+    type: SessionDetailResponseDto,
+  })
   @ApiConflictResponse({
     description:
-      'The session already has 200 sets, or this exercise already has 20 sets in it.',
+      'The session already has 200 sets, this exercise already has 20 sets in it, or the supplied `id` is already used for a different set.',
     type: ErrorResponseDto,
   })
-  addSet(
+  async addSet(
     @CurrentUser() user: CurrentUserData,
     @Param('sessionId', ParseUUIDPipe) sessionId: string,
     @Body() dto: CreateSetDto,
+    // passthrough: Nest still serialises the returned value; the only thing
+    // taken over here is the status code, which depends on whether anything
+    // was actually created.
+    @Res({ passthrough: true }) response: Response,
   ): Promise<SessionDetailResponseDto> {
-    return this.sessions.addSet(user.id, sessionId, dto);
+    const result = await this.sessions.addSet(user.id, sessionId, dto);
+
+    response.status(result.created ? HttpStatus.CREATED : HttpStatus.OK);
+
+    return result.session;
   }
 
   @Patch(':setId')
