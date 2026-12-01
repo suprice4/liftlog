@@ -26,7 +26,8 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:status": "prisma migrate status",
     "db:seed": "tsx prisma/seed.ts",
-    "db:prod:deploy": "tsx scripts/deploy-prod-db.ts"
+    "db:prod:deploy": "tsx scripts/deploy-prod-db.ts",
+    "smoke": "tsx scripts/smoke.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.6.3",
