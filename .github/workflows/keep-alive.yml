@@ -1,0 +1,113 @@
+name: Keep alive
+
+# Pings the live /health endpoint every three days.
+#
+# ## What this is actually for, honestly
+#
+# This is a **free-tier workaround**, not engineering. Supabase pauses a free
+# project after a stretch with no database activity, and an unpaused project
+# is not restored automatically - someone has to click "Restore" in the
+# dashboard and wait. For a portfolio API that might go a fortnight between
+# real visitors, that means the demo is broken exactly when a recruiter opens
+# it. /health runs a real `SELECT 1`, so hitting it is genuine database
+# activity and the pause timer never runs out.
+#
+# ## What it does NOT do
+#
+# It does not keep the Render instance warm. A free Render web service spins
+# down after 15 minutes without inbound traffic and takes about a minute to
+# come back, so a ping every three days is nowhere near often enough - and
+# pinging every 10 minutes to fake an always-on instance would be both
+# against the spirit of the free plan and 4,300 Actions runs a month. Cold
+# starts are documented in the README instead, and the smoke test waits for
+# them.
+#
+# On a paid plan both halves of this go away: the instance stays warm and the
+# database never pauses. Delete this file then.
+#
+# ## Caveats worth knowing
+#
+# - GitHub disables scheduled workflows in a repository with no pushes for 60
+#   days, and emails the owner. If LiftLog goes quiet, this stops too.
+# - Scheduled runs are best-effort and are often delayed under load. The
+#   three-day interval has days of slack before Supabase's timer matters, so
+#   that is fine.
+# - Times are UTC.
+
+on:
+  schedule:
+    # 03:00 UTC every third day of the month. Off-peak for GitHub's scheduler,
+    # so the run is less likely to be delayed.
+    - cron: '0 3 */3 * *'
+  # So it can be run by hand from the Actions tab, which is also how to test
+  # it without waiting three days.
+  workflow_dispatch:
+
+# Nothing here reads or writes repository contents.
+permissions: {}
+
+jobs:
+  ping:
+    name: ping /health
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping the live health endpoint
+        env:
+          # A repository *variable*, not a secret, and not hardcoded: the URL
+          # is public anyway (it is in the README), but keeping it in one
+          # configured place means the service can be renamed or moved to a
+          # custom domain without editing this file.
+          #
+          # Set it at: Settings -> Secrets and variables -> Actions ->
+          # Variables -> New repository variable, named LIFTLOG_API_URL.
+          API_URL: ${{ vars.LIFTLOG_API_URL }}
+        run: |
+          set -euo pipefail
+
+          # :- guards against `set -u` firing if the variable is undefined
+          # rather than merely empty.
+          if [ -z "${API_URL:-}" ]; then
+            echo "::notice::LIFTLOG_API_URL is not set, so there is nothing to ping yet."
+            echo "Set it under Settings -> Secrets and variables -> Actions -> Variables."
+            exit 0
+          fi
+
+          # Strip any trailing slash so we do not request "//health".
+          url="${API_URL%/}/health"
+          echo "Pinging ${url}"
+
+          # Retried for up to two minutes: the first request after idle has to
+          # cold-start the Render instance, which takes about a minute, and a
+          # Supabase project that is only just waking up can refuse the first
+          # connection. A single curl would report a false outage most times
+          # it ran.
+          for attempt in $(seq 1 12); do
+            # Truncated every time: when curl cannot connect it does not
+            # write the output file at all, so without this the previous
+            # attempt's body is reported against this attempt's status - a
+            # connection failure reads as HTTP 000 {"status":"ok"}.
+            : > /tmp/health.json
+
+            code=$(curl --silent --show-error --location \
+                        --max-time 30 \
+                        --output /tmp/health.json \
+                        --write-out '%{http_code}' \
+                        "${url}") || code="000"
+
+            body=$(cat /tmp/health.json 2>/dev/null || true)
+            echo "attempt ${attempt}: HTTP ${code} ${body}"
+
+            if [ "${code}" = "200" ]; then
+              echo "::notice::API healthy - ${body}"
+              exit 0
+            fi
+
+            sleep 10
+          done
+
+          # A real failure after two minutes of trying. Worth the email: it
+          # means the deploy is down, or Supabase paused despite this very
+          # workflow, which is the thing it exists to prevent.
+          echo "::error::${url} did not return 200 after 12 attempts over ~2 minutes."
+          echo "Last response: HTTP ${code} ${body:-<empty>}"
+          exit 1
