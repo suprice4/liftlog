@@ -1,0 +1,59 @@
+-- Close the last hole in the Data API lockdown: PUBLIC's EXECUTE on
+-- functions in `public`.
+--
+-- WHAT THE PREVIOUS MIGRATION GOT WRONG
+--
+-- 20261201100000 revoked function privileges from `anon` and
+-- `authenticated` by name, and set default privileges to stop those two
+-- roles inheriting EXECUTE on future functions. Testing it showed that is
+-- not enough. A function created in `public` afterwards still came out as:
+--
+--     ["=X/postgres", "postgres=X/postgres", "service_role=X/postgres"]
+--
+-- The leading `=X` is an empty grantee, which in a Postgres ACL means
+-- **PUBLIC** - the pseudo-role that includes every role, `anon` among them.
+-- So `has_function_privilege('anon', fn, 'EXECUTE')` was still true.
+--
+-- WHY DEFAULT PRIVILEGES CANNOT FIX IT
+--
+-- Postgres grants EXECUTE on every new function to PUBLIC as a built-in
+-- default. `ALTER DEFAULT PRIVILEGES ... REVOKE EXECUTE ON FUNCTIONS FROM
+-- PUBLIC` was tried, in both the `REVOKE EXECUTE` and `REVOKE ALL` forms,
+-- and changed nothing: the stored default ACL row for `postgres` does not
+-- list PUBLIC to begin with (it is `postgres=X, service_role=X`), so there
+-- is nothing for the revoke to remove, and the built-in grant is applied on
+-- top of that row at creation time regardless.
+--
+-- What does work is an explicit revoke on the function itself, verified in a
+-- rolled-back transaction:
+--
+--     on creation             anon EXECUTE = true
+--     after REVOKE FROM PUBLIC  anon EXECUTE = false,  owner keeps EXECUTE
+--
+-- THE CONSEQUENCE, WHICH IS A STANDING RULE
+--
+-- This cannot be solved once and forgotten. Because the built-in PUBLIC
+-- grant cannot be switched off by default privileges, **every future
+-- migration that creates a function in `public` must revoke it explicitly**
+-- in the same migration:
+--
+--     REVOKE ALL ON FUNCTION public.my_fn(args) FROM PUBLIC;
+--
+-- That matters more than it sounds, because PostgREST publishes functions in
+-- an exposed schema as callable RPC endpoints, and a SECURITY DEFINER
+-- function runs with its owner's privileges - so an auto-granted helper
+-- could read tables that RLS otherwise protects. Recorded in
+-- docs/SECURITY.md rather than left to memory.
+--
+-- There are currently **zero** functions in `public` on either project -
+-- verified, with every installed extension (pgcrypto, uuid-ossp,
+-- pg_stat_statements, supabase_vault) living in `extensions`, `pg_catalog`
+-- or `vault`. So the statement below is a no-op today and exists to be
+-- correct on any database this is replayed against, including a fresh one.
+
+-- PUBLIC added to the revoke list. `service_role` is left alone for the same
+-- reasons as in 20261201090000: it requires the secret key, it carries
+-- BYPASSRLS anyway, and revoking it can break the dashboard's own tooling.
+-- The function owner (`postgres`, which is what Prisma connects as) always
+-- retains EXECUTE and is unaffected.
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;

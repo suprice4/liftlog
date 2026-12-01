@@ -88,6 +88,7 @@ HTTP against a real Supabase instance).
 | The production signing key leaking from a human's machine | `JWT_SECRET` uses Render's `generateValue: true`: a base64-encoded 256-bit value (44 chars, past the 32-char floor) minted on first deploy, stored encrypted, and never displayed. It is never pasted into a terminal, chat or password manager, and prod tokens cannot be signed with the dev secret | `render.yaml`, `src/config/env.validation.ts` | Manual: the value is not visible in the Render dashboard or any log |
 | The production database password reaching git or a shell history | `DATABASE_URL` is `sync: false` - typed into the Render dashboard, never in the repo. `deploy-prod-db.ts` passes credentials through the child process environment, never as a CLI argument, and prints only host/port/database/user/ref | `render.yaml`, `backend/scripts/deploy-prod-db.ts` | Manual: searching the repo for a `postgresql://` literal finds only placeholders |
 | Supabase's auto-generated Data API exposing every row | Closed in the database, not just the dashboard, by migration `20261201090000_lock_down_data_api`: RLS enabled with **no policies** on all 8 tables, `REVOKE ALL ... FROM anon, authenticated`, and `ALTER DEFAULT PRIVILEGES ... REVOKE ALL` so future tables inherit nothing. The Data API is also switched off in the dashboard on both projects, but that is a toggle anyone can flip back - the migration is what survives it | `prisma/migrations/20261201090000_lock_down_data_api/migration.sql` | Proven by assuming the roles: SELECT/INSERT/UPDATE/DELETE on `User` as both `anon` and `authenticated` all return `permission denied for table User`, inside a rolled-back transaction |
+| The Data API reaching a future sequence or function | Migrations `20261201100000` and `20261201110000` revoke sequence and function privileges in `public` from `anon`, `authenticated` and (for functions) `PUBLIC`, and set default privileges so new sequences and functions created by `postgres` inherit nothing for the two named roles. Matters because PostgREST publishes functions in an exposed schema as callable RPC endpoints, and a `SECURITY DEFINER` function runs as its owner - so an auto-granted helper could read straight past RLS | `prisma/migrations/20261201100000_lock_down_data_api_sequences_functions/migration.sql`, `prisma/migrations/20261201110000_revoke_public_execute_on_functions/migration.sql` | Proven by creating a sequence, a function and a serial table as `postgres` inside a rolled-back transaction and asserting `has_sequence_privilege`/`has_function_privilege`/`has_table_privilege` for both roles |
 | The lockdown breaking the application it protects | Prisma connects as `postgres`, which carries the `BYPASSRLS` attribute (verified: `pg_roles.rolbypassrls` is true on both projects), and no table sets `FORCE ROW LEVEL SECURITY`. BYPASSRLS is a stronger guarantee than table ownership, which would stop applying if a table were ever reassigned | `prisma/migrations/20261201090000_lock_down_data_api/migration.sql` (rationale in the header) | The full suite against the locked-down database: 228 unit + 147 e2e green, and `migrate diff` reports no drift |
 | A new Supabase project silently re-exposing everything | The production project was measured before use rather than assumed: `pg_default_acl` grants new `postgres`-created tables only `Dxtm` (TRUNCATE/REFERENCES/TRIGGER/MAINTAIN) to `anon`, never SELECT, so Supabase's opt-in default has landed there. The dev project granted full CRUD - the two were genuinely different, and the migration levels them | Audited via `pg_default_acl` and `information_schema.role_table_grants` | Re-runnable: the audit script prints grants, RLS state and schema USAGE per project |
 | A broken commit taking the live API down | `autoDeployTrigger: checksPass` - Render deploys only once the branch's GitHub checks are green, and CI runs the build, lint and all unit tests | `render.yaml`, `.github/workflows/backend-ci.yml` | Manual: a failing CI run produces no deploy |
@@ -208,15 +209,18 @@ to be airtight is less believable than one that knows where it is thin.
   way through the flow loses everything, and the Supabase free plan has no
   automated backups to restore from. The password re-prompt is the only
   friction.
-- **The Data API lockdown covers tables only.** The migration revokes table
-  privileges and enables RLS on tables. It does **not** touch the default
-  grants on *sequences* (`anon=rwU`) or *functions* (`anon=X`) in `public`,
-  which Supabase still issues on the older project. Nothing is exposed today
-  - the schema has zero sequences (every primary key is a UUID) and zero
-  functions in `public`, both verified - but a future `serial` column or SQL
-  function would be granted to `anon` automatically, and PostgREST publishes
-  functions as RPC endpoints. Worth extending the revoke to `ON SEQUENCES`
-  and `ON FUNCTIONS` if either is ever added.
+- **A function added to `public` later needs one explicit line.** The
+  built-in Postgres default that grants `EXECUTE` on every new function to
+  PUBLIC cannot be switched off by `ALTER DEFAULT PRIVILEGES` - both the
+  `REVOKE EXECUTE` and `REVOKE ALL` forms were tried against the live
+  database and changed nothing, because the stored default-ACL row does not
+  list PUBLIC and the built-in grant is applied on top of it at creation
+  time. So any future migration that creates a function in `public` must
+  carry `REVOKE ALL ON FUNCTION public.my_fn(args) FROM PUBLIC;` itself.
+  Sequences and tables have no such built-in grant and are fully handled by
+  default privileges. There are zero functions in `public` on either project
+  today, so nothing is exposed - this is a convention to keep, not an open
+  hole.
 - **The dashboard half of the lockdown is still unversioned.** The Data API
   toggle is a per-project dashboard setting, so it is invisible in review and
   a future click can flip it back. That no longer exposes data, because the
