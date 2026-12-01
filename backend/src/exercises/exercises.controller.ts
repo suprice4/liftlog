@@ -30,7 +30,13 @@ import { CreateExerciseDto } from './dto/create-exercise.dto';
 import { ExerciseResponseDto } from './dto/exercise-response.dto';
 import { ListExercisesQueryDto } from './dto/list-exercises-query.dto';
 import { UpdateExerciseDto } from './dto/update-exercise.dto';
+import { LastPerformanceQueryDto } from './dto/last-performance-query.dto';
+import {
+  LastPerformanceItemDto,
+  LastPerformancePageDto,
+} from './dto/last-performance-response.dto';
 import { ExercisesService } from './exercises.service';
+import { LastPerformanceService } from './last-performance.service';
 
 /**
  * Thin on purpose: every method takes the user from @CurrentUser() and hands
@@ -46,7 +52,10 @@ import { ExercisesService } from './exercises.service';
 })
 @Controller('exercises')
 export class ExercisesController {
-  constructor(private readonly exercises: ExercisesService) {}
+  constructor(
+    private readonly exercises: ExercisesService,
+    private readonly lastPerformance: LastPerformanceService,
+  ) {}
 
   @Get()
   @ApiOperation({
@@ -60,6 +69,52 @@ export class ExercisesController {
     @Query() query: ListExercisesQueryDto,
   ): Promise<ExerciseResponseDto[]> {
     return this.exercises.list(user.id, query);
+  }
+
+  /**
+   * Declared **before** `@Get(':id')` on purpose: Nest matches routes in
+   * declaration order, so the other way round this path would be captured by
+   * `:id` and rejected as a malformed UUID.
+   */
+  @Get('last-performance')
+  @ApiOperation({
+    summary: 'What the user did last time, for up to 20 exercises at once.',
+    description:
+      'For each exercise: the most recent **finished** session that contains at least one non-warm-up set of it, with every set of that exercise in that session and the top working set.\n\nAn active session never counts, and a session the user only warmed up in does not either. One entry per requested id, in the requested order, with `lastPerformance: null` for a lift with no history.\n\nThe whole batch costs a fixed two database queries, which is why this exists instead of calling the single-exercise version in a loop.',
+  })
+  @ApiOkResponse({ type: LastPerformancePageDto })
+  @ApiNotFoundResponse({
+    description:
+      'One of the ids does not exist or belongs to another user. The same 404 either way, so the response cannot be used to discover that an id is real. Archived exercises are **not** a 404 here - history screens need them.',
+    type: ErrorResponseDto,
+  })
+  lastPerformanceBatch(
+    @CurrentUser() user: CurrentUserData,
+    @Query() query: LastPerformanceQueryDto,
+  ): Promise<LastPerformancePageDto> {
+    return this.lastPerformance.findMany(user.id, query.exerciseIds);
+  }
+
+  @Get(':id/last-performance')
+  @ApiOperation({
+    summary: 'What the user did last time, for one exercise.',
+    description:
+      'The convenience form of `GET /exercises/last-performance`, delegating to the same service method with a single id. Same definition, same 404 rules.',
+  })
+  @ApiOkResponse({ type: LastPerformanceItemDto })
+  @ApiNotFoundResponse({
+    description: 'No such exercise, or it belongs to another user.',
+    type: ErrorResponseDto,
+  })
+  async lastPerformanceOne(
+    @CurrentUser() user: CurrentUserData,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<LastPerformanceItemDto> {
+    const page = await this.lastPerformance.findMany(user.id, [id]);
+
+    // findMany returns exactly one entry per requested id, so this is always
+    // present; the assertion is the compiler's, not a runtime check.
+    return page.items[0];
   }
 
   @Get(':id')

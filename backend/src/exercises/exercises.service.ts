@@ -226,6 +226,39 @@ export class ExercisesService {
   }
 
   /**
+   * "May this user ask about these exercises at all?" - the visibility half
+   * of `assertUsableInPlan`, without the archived filter.
+   *
+   * The difference is deliberate and is the plan/history split again: you
+   * must not *schedule* a retired lift, but you must still be able to read
+   * its history, which is what the last-performance endpoints do. Everything
+   * else is the same: one `findMany` for the whole batch, and a 404 with a
+   * fixed message for any id that is missing or belongs to someone else, so
+   * the response cannot be used to discover that an id is real.
+   */
+  async assertVisible(
+    userId: string,
+    exerciseIds: readonly string[],
+  ): Promise<void> {
+    const unique = [...new Set(exerciseIds)];
+    if (unique.length === 0) {
+      return;
+    }
+
+    const found = await this.prisma.exercise.findMany({
+      where: {
+        id: { in: unique },
+        OR: [{ userId: null }, { userId }],
+      },
+      select: { id: true },
+    });
+
+    if (found.length !== unique.length) {
+      throw new NotFoundException('Exercise not found');
+    }
+  }
+
+  /**
    * One place for "can this user see this row at all", used by every
    * single-item path. Returns the row including `userId` and `archivedAt`,
    * because the callers need both to decide between 403, 404 and success.

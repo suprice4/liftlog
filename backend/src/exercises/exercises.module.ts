@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { ExercisesController } from './exercises.controller';
 import { ExercisesService } from './exercises.service';
+import { LastPerformanceService } from './last-performance.service';
 
 /**
  * PrismaModule is imported rather than being global, so this module's
@@ -13,7 +14,7 @@ import { ExercisesService } from './exercises.service';
 @Module({
   imports: [PrismaModule],
   controllers: [ExercisesController],
-  providers: [ExercisesService],
+  providers: [ExercisesService, LastPerformanceService],
   exports: [ExercisesService],
 })
 export class ExercisesModule {}

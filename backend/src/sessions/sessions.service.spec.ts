@@ -299,9 +299,9 @@ describe('SessionsService', () => {
     it('scopes the lookup to the user and 404s otherwise', async () => {
       workoutSession.findFirst.mockResolvedValue(null);
 
-      await expect(
-        service.findOne(USER_ID, SESSION_ID),
-      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.findOne(USER_ID, SESSION_ID)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
 
       expect(workoutSession.findFirst.mock.calls[0][0].where).toEqual({
         id: SESSION_ID,
@@ -726,9 +726,7 @@ describe('SessionsService', () => {
 
       await service.removeSet(USER_ID, SESSION_ID, SET_ID);
 
-      expect(
-        (transaction.mock.calls[0][0] as unknown[]).length,
-      ).toBe(1);
+      expect((transaction.mock.calls[0][0] as unknown[]).length).toBe(1);
     });
 
     it('404s without touching anything when the set is not the caller’s', async () => {
@@ -796,9 +794,9 @@ describe('SessionsService', () => {
     it('404s on another user’s session', async () => {
       workoutSession.findFirst.mockResolvedValue(null);
 
-      await expect(
-        service.finish(USER_ID, SESSION_ID),
-      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.finish(USER_ID, SESSION_ID)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
     });
   });
 
@@ -806,9 +804,9 @@ describe('SessionsService', () => {
     it('404s before deleting anything', async () => {
       workoutSession.findFirst.mockResolvedValue(null);
 
-      await expect(
-        service.remove(USER_ID, SESSION_ID),
-      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.remove(USER_ID, SESSION_ID)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
 
       expect(workoutSession.delete).not.toHaveBeenCalled();
     });

@@ -463,4 +463,46 @@ describe('ExercisesService', () => {
       expect(exercise.findMany).not.toHaveBeenCalled();
     });
   });
+  /**
+   * The sibling of assertUsableInPlan, for history rather than planning: an
+   * archived lift must still be answerable, because a history screen has to
+   * render the last time you did it.
+   */
+  describe('assertVisible', () => {
+    it('allows archived exercises, unlike assertUsableInPlan', async () => {
+      exercise.findMany.mockResolvedValue([{ id: EXERCISE_ID }]);
+
+      await service.assertVisible(USER_ID, [EXERCISE_ID]);
+
+      expect(exercise.findMany.mock.calls[0][0].where).toEqual({
+        id: { in: [EXERCISE_ID] },
+        OR: [{ userId: null }, { userId: USER_ID }],
+      });
+    });
+
+    it('asks once for the whole list', async () => {
+      exercise.findMany.mockResolvedValue([
+        { id: EXERCISE_ID },
+        { id: defaultRow.id },
+      ]);
+
+      await service.assertVisible(USER_ID, [EXERCISE_ID, defaultRow.id]);
+
+      expect(exercise.findMany).toHaveBeenCalledTimes(1);
+    });
+
+    it("404s on another user's exercise rather than 403", async () => {
+      exercise.findMany.mockResolvedValue([]);
+
+      await expect(
+        service.assertVisible(USER_ID, [EXERCISE_ID]),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('does not query at all for an empty list', async () => {
+      await service.assertVisible(USER_ID, []);
+
+      expect(exercise.findMany).not.toHaveBeenCalled();
+    });
+  });
 });
