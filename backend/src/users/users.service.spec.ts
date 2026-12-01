@@ -1,5 +1,6 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, UnauthorizedException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { PasswordHasher } from '../auth/hashing/password-hasher';
 import { PrismaService } from '../prisma/prisma.service';
 import { userSafeSelect } from './user-select';
 import { UsersService } from './users.service';
@@ -10,11 +11,21 @@ type PrismaMock = {
     create: jest.Mock;
     delete: jest.Mock;
   };
+  workoutSession: {
+    deleteMany: jest.Mock;
+  };
+  $transaction: jest.Mock;
+};
+
+type HasherMock = {
+  hash: jest.Mock;
+  verify: jest.Mock;
 };
 
 describe('UsersService', () => {
   let service: UsersService;
   let prisma: PrismaMock;
+  let hasher: HasherMock;
 
   beforeEach(async () => {
     prisma = {
@@ -23,10 +34,25 @@ describe('UsersService', () => {
         create: jest.fn(),
         delete: jest.fn(),
       },
+      workoutSession: {
+        deleteMany: jest.fn(),
+      },
+      // The array form returns the resolved results in order. Returning the
+      // operations themselves is enough: what the tests care about is which
+      // operations were handed over, and in what order.
+      $transaction: jest.fn((operations: unknown[]) =>
+        Promise.resolve(operations),
+      ),
     };
 
+    hasher = { hash: jest.fn(), verify: jest.fn() };
+
     const module: TestingModule = await Test.createTestingModule({
-      providers: [UsersService, { provide: PrismaService, useValue: prisma }],
+      providers: [
+        UsersService,
+        { provide: PrismaService, useValue: prisma },
+        { provide: PasswordHasher, useValue: hasher },
+      ],
     }).compile();
 
     service = module.get(UsersService);
@@ -104,6 +130,93 @@ describe('UsersService', () => {
       await expect(
         service.create({ email: 'a@b.test', passwordHash: 'hash' }),
       ).rejects.toThrow('connection lost');
+    });
+  });
+
+  describe('deleteAccount', () => {
+    const userId = 'user-1';
+
+    it('verifies the password against the stored hash', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: userId,
+        passwordHash: 'stored-hash',
+      });
+      hasher.verify.mockResolvedValue(true);
+
+      await service.deleteAccount(userId, 'my password');
+
+      expect(hasher.verify).toHaveBeenCalledWith('stored-hash', 'my password');
+    });
+
+    it('throws a 401 and deletes nothing when the password is wrong', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: userId,
+        passwordHash: 'stored-hash',
+      });
+      hasher.verify.mockResolvedValue(false);
+
+      await expect(
+        service.deleteAccount(userId, 'wrong password'),
+      ).rejects.toThrow(UnauthorizedException);
+
+      // The important half of the assertion: a failed confirmation must not
+      // reach the database at all.
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.user.delete).not.toHaveBeenCalled();
+      expect(prisma.workoutSession.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('throws a 401 for a valid token whose account is already gone', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+
+      await expect(service.deleteAccount(userId, 'whatever')).rejects.toThrow(
+        UnauthorizedException,
+      );
+
+      // No hash to compare against, so the hasher is never reached either.
+      expect(hasher.verify).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('deletes the sessions before the user, in one transaction', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: userId,
+        passwordHash: 'stored-hash',
+      });
+      hasher.verify.mockResolvedValue(true);
+      prisma.workoutSession.deleteMany.mockReturnValue('delete-sessions');
+      prisma.user.delete.mockReturnValue('delete-user');
+
+      await service.deleteAccount(userId, 'my password');
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      // Order is the point: SetLog.exercise is onDelete: Restrict, so the
+      // user's sessions (and with them their SetLogs) have to go before the
+      // User row cascades their custom exercises away.
+      expect(prisma.$transaction).toHaveBeenCalledWith([
+        'delete-sessions',
+        'delete-user',
+      ]);
+      expect(prisma.workoutSession.deleteMany).toHaveBeenCalledWith({
+        where: { userId },
+      });
+      expect(prisma.user.delete).toHaveBeenCalledWith({
+        where: { id: userId },
+      });
+    });
+
+    it('never selects the hash into a shape that could be returned', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: userId,
+        passwordHash: 'stored-hash',
+      });
+      hasher.verify.mockResolvedValue(true);
+
+      const result = await service.deleteAccount(userId, 'my password');
+
+      // deleteAccount resolves to void: the hash it read cannot leak through
+      // the return value.
+      expect(result).toBeUndefined();
     });
   });
 });

@@ -7,8 +7,7 @@ import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { LoginLockoutGuard } from './guards/login-lockout.guard';
-import { Argon2Hasher } from './hashing/argon2-hasher';
-import { PasswordHasher } from './hashing/password-hasher';
+import { HashingModule } from './hashing/hashing.module';
 import { JWT_ALGORITHM, JWT_AUDIENCE, JWT_ISSUER } from './jwt.constants';
 import { LoginAttemptStore } from './lockout/login-attempt-store';
 import { MemoryLoginAttemptStore } from './lockout/memory-login-attempt-store';
@@ -16,6 +15,7 @@ import { MemoryLoginAttemptStore } from './lockout/memory-login-attempt-store';
 @Module({
   imports: [
     UsersModule,
+    HashingModule,
     // registerAsync so the secret arrives through ConfigService (already
     // validated at boot) instead of process.env being read at import time.
     JwtModule.registerAsync({
@@ -50,12 +50,11 @@ import { MemoryLoginAttemptStore } from './lockout/memory-login-attempt-store';
   controllers: [AuthController],
   providers: [
     AuthService,
-    // Bind the abstract class (which is the DI token) to the argon2
-    // implementation. Swapping in a BcryptHasher means changing this line
-    // and nothing else.
-    { provide: PasswordHasher, useClass: Argon2Hasher },
-    // Same seam as PasswordHasher: the abstract class is the token, so
-    // swapping to a Redis-backed store later touches only this line.
+    // PasswordHasher is no longer bound here: it arrives from
+    // HashingModule, which UsersModule imports too. See hashing.module.ts.
+    //
+    // LoginAttemptStore uses the same seam - the abstract class is the DI
+    // token, so swapping to a Redis-backed store touches only this line.
     { provide: LoginAttemptStore, useClass: MemoryLoginAttemptStore },
     LoginLockoutGuard,
     // APP_GUARD makes JwtAuthGuard apply to every route in the app, so a new

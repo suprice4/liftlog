@@ -14,6 +14,7 @@ import { HealthModule } from './health/health.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { SessionsModule } from './sessions/sessions.module';
 import { SplitsModule } from './splits/splits.module';
+import { UsersModule } from './users/users.module';
 
 @Module({
   imports: [
@@ -37,6 +38,10 @@ import { SplitsModule } from './splits/splits.module';
     ThrottlerModule.forRoot({ throttlers: [DEFAULT_THROTTLE] }),
     PrismaModule,
     AuthModule,
+    // Also reachable through AuthModule, but listed explicitly: UsersModule
+    // owns a controller of its own now (DELETE /users/me), and a route should
+    // not depend on another module happening to import it.
+    UsersModule,
     ExercisesModule,
     SplitsModule,
     SessionsModule,
