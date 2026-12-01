@@ -10,10 +10,13 @@ build/
 coverage/
 .nyc_output/
 
-# Environment files (real secrets live here; .env.example is committed)
+# Environment files (real secrets live here; .env.example is committed).
+# Ignore every .env* variant and then un-ignore the committed template, so a
+# new one - .env.production, .env.staging - is covered the day it is created
+# rather than the day someone remembers to add a line here.
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # Generated Prisma client (recreated by `prisma generate` on install/build)
 backend/src/generated/
