@@ -1,0 +1,196 @@
+import { useState } from 'react';
+import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useAuth } from '@/auth/auth-context';
+import { validateExistingPassword } from '@/auth/validation';
+import { Button } from '@/components/button';
+import { ErrorMessage } from '@/components/message';
+import { Screen } from '@/components/screen';
+import { TextField } from '@/components/text-field';
+import { colors, radius, spacing, typography } from '@/theme';
+
+/**
+ * Account settings: who is signed in, sign out, and delete the account.
+ *
+ * Deleting from inside the app is not a nice-to-have. App Store Review
+ * Guideline 5.1.1(v) requires any app with account creation to offer account
+ * deletion in-app, so this screen is a shipping requirement, not a feature.
+ */
+export default function SettingsScreen(): React.ReactElement {
+  const { user, signOut, deleteAccount } = useAuth();
+
+  const [confirming, setConfirming] = useState(false);
+  const [password, setPassword] = useState('');
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+
+  /**
+   * Step one: the native confirmation dialog. Step two, after a Yes, is the
+   * password panel below. Two steps because this erases every session the
+   * user has ever logged and there is no undo - the backend deletes sessions
+   * and the user row in one transaction.
+   */
+  function askToDelete(): void {
+    Alert.alert(
+      'Delete your account?',
+      'This permanently deletes your account, your splits and every workout you have logged. It cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Continue',
+          style: 'destructive',
+          onPress: () => {
+            setDeleteError(null);
+            setPasswordError(null);
+            setPassword('');
+            setConfirming(true);
+          },
+        },
+      ],
+    );
+  }
+
+  async function handleDelete(): Promise<void> {
+    const error = validateExistingPassword(password);
+    setPasswordError(error);
+    setDeleteError(null);
+    if (error) return;
+
+    setBusy(true);
+    try {
+      await deleteAccount(password);
+      // No navigation: deleteAccount clears the session, the guard in the root
+      // layout sees 'signedOut' and sends the user to login.
+    } catch (thrown) {
+      // A wrong password is a 401 here. The API client deliberately exempts
+      // DELETE /users/me from the global "401 means sign out" rule, so a typo
+      // leaves the user signed in and able to try again.
+      setDeleteError(thrown);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Screen edges={['top', 'left', 'right']}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Text style={styles.title}>Settings</Text>
+
+        <View style={styles.card}>
+          <Text style={styles.cardLabel}>Signed in as</Text>
+          <Text style={styles.cardValue}>{user?.email ?? '—'}</Text>
+        </View>
+
+        <Button
+          label="Sign out"
+          variant="secondary"
+          onPress={() => void signOut()}
+        />
+
+        <View style={styles.dangerZone}>
+          <Text style={styles.dangerHeading}>Danger zone</Text>
+
+          {confirming ? (
+            <View style={styles.confirmBlock}>
+              <Text style={styles.dangerBody}>
+                Type your password to confirm. This cannot be undone.
+              </Text>
+              <TextField
+                label="Password"
+                value={password}
+                onChangeText={setPassword}
+                error={passwordError}
+                secureTextEntry
+                autoCapitalize="none"
+                autoComplete="current-password"
+                textContentType="password"
+                placeholder="••••••••"
+                editable={!busy}
+                autoFocus
+              />
+              <ErrorMessage error={deleteError} />
+              <Button
+                label="Delete my account"
+                variant="danger"
+                loading={busy}
+                onPress={() => void handleDelete()}
+              />
+              <Button
+                label="Cancel"
+                variant="ghost"
+                disabled={busy}
+                onPress={() => {
+                  setConfirming(false);
+                  setPassword('');
+                  setDeleteError(null);
+                  setPasswordError(null);
+                }}
+              />
+            </View>
+          ) : (
+            <>
+              <Text style={styles.dangerBody}>
+                Deleting your account removes your splits and every workout you
+                have logged.
+              </Text>
+              <Button
+                label="Delete account"
+                variant="danger"
+                onPress={askToDelete}
+              />
+            </>
+          )}
+        </View>
+      </ScrollView>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  content: {
+    paddingTop: spacing.lg,
+    paddingBottom: spacing.xxxl,
+    gap: spacing.lg,
+  },
+  title: {
+    ...typography.title,
+    color: colors.text,
+  },
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    padding: spacing.lg,
+    gap: spacing.xs,
+  },
+  cardLabel: {
+    ...typography.label,
+    color: colors.textMuted,
+  },
+  cardValue: {
+    ...typography.body,
+    color: colors.text,
+  },
+  dangerZone: {
+    marginTop: spacing.xl,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    padding: spacing.lg,
+    gap: spacing.md,
+  },
+  dangerHeading: {
+    ...typography.heading,
+    color: colors.danger,
+  },
+  dangerBody: {
+    ...typography.caption,
+    color: colors.textMuted,
+    lineHeight: 19,
+  },
+  confirmBlock: {
+    gap: spacing.md,
+  },
+});
