@@ -2042,3 +2042,66 @@ whoever actually knows the answer and have them say it instead.
 it runs on the phone — that is the next step, and the whole reason the upgrade
 happened.
 
+
+## Debugging "could not reach the server" on a POST
+
+The first run on the phone after the SDK 58 upgrade got past the cold-start
+gate — so `GET /health` worked — but `POST /auth/register` reported "could not
+reach the server". That sentence is our own catch-all for *every* network
+failure, which makes it useless as evidence. The work split into two parts:
+eliminating hypotheses, and building an instrument.
+
+**Three hypotheses, eliminated with evidence rather than argument.**
+
+1. *A leftover localhost or LAN base URL from when the API types were
+   generated.* Ruled out: there is no `mobile/.env` at all, so
+   `EXPO_PUBLIC_API_URL` is unset and `config.ts` falls back to the Render URL.
+2. *The JSON body or the headers lost in `fetch(request, { signal })`.* This
+   was the strongest suspect, because the timeout wrapper re-uses the `Request`
+   that openapi-fetch built and attaches only a signal — and a POST that
+   arrives with no body is indistinguishable, from the user's side, from a
+   request the OS refused to send. Disproven by reading openapi-fetch 0.14.1
+   (it calls `fetch(request, undefined)` on a `globalThis.Request`) and then by
+   `src/api/client.test.ts`, which drives the real path with a substituted
+   global `fetch` and asserts the method, the content-type, the bearer header
+   and the serialized body all survive the merge.
+3. *Expo's fetch mishandling a real `Headers` instance* — plausible because
+   `/health` passes a plain object and the client passes `Headers`. Disproven
+   by reading `normalizeHeadersInit` in
+   `expo/build/winter/fetch/RequestUtils.js`, which handles
+   `headers instanceof Headers` explicitly.
+
+**The instrument: `src/api/dev-log.ts`.** The reason a log line was needed at
+all, rather than a hunch, is that `JSON.stringify(new Error('x'))` is `"{}"` —
+`Error`'s fields are not enumerable. A log that prints `{}` proves only that
+something happened. `describeThrown` therefore reads the fields by name, walks
+the `cause` chain (cycle-safe, depth-capped), and records
+`constructor.name` *as well as* `name`, because Expo's `FetchError` leaves
+`name` as the useless `'Error'` and the constructor is the only thing that says
+which fetch implementation rejected. Everything is behind `if (!__DEV__)
+return;`, and that it really is stripped was checked by exporting the iOS
+bundle and grepping it for the log prefix, not assumed from how `__DEV__` is
+documented to work.
+
+**One real bug found along the way, unrelated to the symptom.**
+`REQUEST_TIMEOUT_MS` was 15s — shorter than a Render cold start. The gate only
+runs at launch, so an app left on the login screen for more than fifteen
+minutes meets a sleeping instance on its next request and times out before it
+can wake. Raised to 30s. Flagged separately rather than claimed as the cause,
+because nothing yet ties it to the observed failure.
+
+**A dependency conflict surfaced by the upgrade.** `npm install` began failing:
+`openapi-typescript@7.13.0` declares `peer typescript@"^5.x"`, and SDK 58 pins
+TypeScript 6.0.3. No release of openapi-typescript accepts TS 6 yet. The three
+options were to downgrade TypeScript (not ours to choose — the SDK picks it),
+to rewrite `gen:api` around the CLI instead of the programmatic API (it imports
+`openapiTS` directly), or to tell npm we accept the stale range. The last is
+both the smallest and the honest description of the situation, so
+`package.json` now carries `"overrides": { "openapi-typescript": {
+"typescript": "$typescript" } }` — `$typescript` meaning "whatever the root
+depends on", so it tracks the SDK automatically rather than pinning a second
+version that would silently rot.
+
+**The general lesson:** when the error message is your own catch-all, the first
+move is not to guess which failure it is hiding — it is to build the thing that
+will tell you, and to keep it afterwards. The instrument outlives the bug.

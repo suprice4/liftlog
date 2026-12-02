@@ -1,3 +1,5 @@
+import { logApiTarget } from './dev-log';
+
 /**
  * Where the API lives.
  *
@@ -13,15 +15,26 @@
  */
 const FALLBACK_API_URL = 'https://liftlog-api-ddli.onrender.com';
 
-function resolveBaseUrl(): string {
+function resolveBaseUrl(): { url: string; fromEnv: boolean } {
   const configured = process.env.EXPO_PUBLIC_API_URL?.trim();
-  const raw =
-    configured && configured.length > 0 ? configured : FALLBACK_API_URL;
+  const fromEnv = Boolean(configured && configured.length > 0);
+  const raw = fromEnv ? (configured as string) : FALLBACK_API_URL;
   // A trailing slash would turn openapi-fetch's `/exercises` into `//exercises`.
-  return raw.replace(/\/+$/, '');
+  return { url: raw.replace(/\/+$/, ''), fromEnv };
 }
 
-export const API_BASE_URL = resolveBaseUrl();
+const resolved = resolveBaseUrl();
+
+export const API_BASE_URL = resolved.url;
+
+/** True when .env supplied the URL rather than the built-in fallback. */
+export const API_BASE_URL_FROM_ENV = resolved.fromEnv;
+
+// Printed once, in development only. Because EXPO_PUBLIC_* is inlined at
+// bundle time, the running app is the only authority on which host it was
+// built against - and "it points at the wrong host" is the first thing to
+// rule out whenever a request fails on the device but not on the laptop.
+logApiTarget(API_BASE_URL, API_BASE_URL_FROM_ENV);
 
 /**
  * True when the API is the free Render deployment, which spins down after 15
@@ -44,5 +57,16 @@ export const COLD_START_TIMEOUT_MS = 90_000;
  */
 export const COLD_START_SPINNER_DELAY_MS = 1_500;
 
-/** Normal per-request ceiling, matching the backend's own 10s interceptor. */
-export const REQUEST_TIMEOUT_MS = 15_000;
+/**
+ * Normal per-request ceiling.
+ *
+ * The backend's own timeout interceptor is 10s, so a healthy request that
+ * takes longer than this is not waiting on the handler - it is waiting on the
+ * network, or on a Render instance that has spun down again.
+ *
+ * 30s, not 15s: the cold-start gate only runs at launch, so an app left on the
+ * login screen for more than 15 minutes meets a sleeping instance on its next
+ * request. A cold start can still exceed this, which surfaces as a timeout the
+ * user can retry rather than as a spinner with no end.
+ */
+export const REQUEST_TIMEOUT_MS = 30_000;

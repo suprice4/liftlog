@@ -1,5 +1,6 @@
 import createClient, { type Middleware } from 'openapi-fetch';
 import { API_BASE_URL, REQUEST_TIMEOUT_MS } from './config';
+import { logRequestFailure, logResponseFailure } from './dev-log';
 import { ApiError, TimeoutError } from './errors';
 import type { paths } from './schema';
 
@@ -81,11 +82,24 @@ const fetchWithTimeout: typeof fetch = async (input, init) => {
   try {
     return await fetch(input, { ...init, signal: controller.signal });
   } catch (thrown) {
+    // In development, print the real error before ApiError flattens it into
+    // one sentence. This is the only place the platform's own failure is
+    // still visible, and "could not reach the server" covers everything from
+    // a DNS failure to a request the OS refused to send.
+    logRequestFailure(describeRequest(input), thrown);
     throw timedOut ? new TimeoutError() : thrown;
   } finally {
     clearTimeout(timer);
   }
 };
+
+/** Method and URL for a log line, whatever form fetch was called in. */
+function describeRequest(input: unknown): { method: string; url: string } {
+  if (input instanceof Request) {
+    return { method: input.method, url: input.url };
+  }
+  return { method: 'GET', url: String(input) };
+}
 
 const authMiddleware: Middleware = {
   onRequest({ request }) {
@@ -141,6 +155,11 @@ export async function call<TData>(
   }
 
   if (!result.response.ok) {
+    logResponseFailure(
+      { method: 'HTTP', url: result.response.url },
+      result.response.status,
+      result.error,
+    );
     throw ApiError.fromResponse(result.response, result.error);
   }
   return result.data as TData;
