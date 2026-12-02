@@ -240,3 +240,111 @@ describe('failures on the POST path', () => {
     ).resolves.toBeUndefined();
   });
 });
+
+/**
+ * The bug this file was created to chase, finally reproduced.
+ *
+ * Since SDK 56 the global `fetch` is Expo's, and it resolves to a
+ * `FetchResponse extends ConcreteNativeResponse` - which is emphatically not a
+ * `globalThis.Response`. openapi-fetch validates anything a middleware returns
+ * with `result instanceof Response`, so a middleware that returned the
+ * response made it throw on *every* request on the device, reported to the
+ * user as "could not reach the server".
+ *
+ * Jest's global `Response` is the real one, so the ordinary tests above could
+ * never have caught this. This class is the point: it behaves like a Response
+ * and fails `instanceof Response`, which is exactly the device's situation.
+ */
+class ForeignRealmResponse {
+  constructor(private readonly inner: Response) {}
+  get ok(): boolean {
+    return this.inner.ok;
+  }
+  get status(): number {
+    return this.inner.status;
+  }
+  get url(): string {
+    return this.inner.url;
+  }
+  get headers(): Headers {
+    return this.inner.headers;
+  }
+  json(): Promise<unknown> {
+    return this.inner.json();
+  }
+  text(): Promise<string> {
+    return this.inner.text();
+  }
+}
+
+describe('a fetch whose Response is not globalThis.Response', () => {
+  function installForeignFetch(status: number, body: unknown): void {
+    globalThis.fetch = jest.fn(async (): Promise<Response> => {
+      const real = jsonResponse(status, body);
+      return new ForeignRealmResponse(real) as unknown as Response;
+    }) as unknown as typeof fetch;
+  }
+
+  it('still succeeds, because the middleware returns nothing', async () => {
+    installForeignFetch(201, { accessToken: 'token-123', user: { id: 'u1' } });
+    const { api, call } = loadClient();
+
+    const result = await call(() =>
+      api.POST('/auth/register', { body: REGISTER_BODY }),
+    );
+
+    expect(result.accessToken).toBe('token-123');
+  });
+
+  it('reports a 409 as the backend 409, not as a network failure', async () => {
+    // The exact reported symptom: the server answered 409 "email already
+    // exists" in 3ms, and the app said it could not reach the server.
+    installForeignFetch(409, {
+      statusCode: 409,
+      error: 'Conflict',
+      message: 'An account with that email already exists',
+    });
+    const { api, call, ApiError } = loadClient();
+
+    const thrown = await call(() =>
+      api.POST('/auth/register', { body: REGISTER_BODY }),
+    ).catch((error: unknown) => error);
+
+    expect(thrown).toBeInstanceOf(ApiError);
+    const apiError = thrown as InstanceType<typeof import('./errors').ApiError>;
+    expect(apiError.kind).toBe('http');
+    expect(apiError.statusCode).toBe(409);
+    expect(apiError.message).toBe('An account with that email already exists');
+  });
+
+  it('still fires the global 401 handler', async () => {
+    // The 401 hook lives in the same middleware, so "return nothing" must not
+    // have cost us the sign-out path.
+    installForeignFetch(401, { statusCode: 401, message: 'Unauthorized' });
+    const { api, call, setAccessToken, setUnauthorizedHandler } = loadClient();
+    const onUnauthorized = jest.fn();
+
+    setAccessToken('expired-jwt');
+    setUnauthorizedHandler(onUnauthorized);
+
+    await call(() => api.GET('/exercises', {})).catch(() => undefined);
+
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it('attaches the bearer token, since onRequest returns nothing either', async () => {
+    const calls: Request[] = [];
+    globalThis.fetch = jest.fn(async (input: unknown): Promise<Response> => {
+      calls.push(input as Request);
+      return new ForeignRealmResponse(
+        jsonResponse(200, { items: [] }),
+      ) as unknown as Response;
+    }) as unknown as typeof fetch;
+    const { api, call, setAccessToken } = loadClient();
+
+    setAccessToken('jwt-abc');
+    await call(() => api.GET('/exercises', {}));
+
+    expect(calls[0]?.headers.get('authorization')).toBe('Bearer jwt-abc');
+  });
+});

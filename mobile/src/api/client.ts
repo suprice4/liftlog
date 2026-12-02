@@ -101,12 +101,29 @@ function describeRequest(input: unknown): { method: string; url: string } {
   return { method: 'GET', url: String(input) };
 }
 
+/**
+ * Neither hook returns anything, and that is load-bearing rather than tidy.
+ *
+ * openapi-fetch treats a returned value as "I am replacing this", and checks
+ * it with `result instanceof Request` / `result instanceof Response`, throwing
+ * if the check fails. Those checks hold only for the realm's own globals - and
+ * since SDK 56 the global `fetch` is Expo's, which resolves to a
+ * `FetchResponse extends ConcreteNativeResponse`, *not* a `globalThis.Response`.
+ * Returning the response therefore made openapi-fetch throw
+ * "onResponse: must return new Response()" on every single request on the
+ * device, which `call()` could only report as a network failure.
+ *
+ * Both hooks only ever observe or mutate in place, so returning nothing is
+ * also the honest description of what they do. Checked against
+ * `openapi-fetch/dist/index.mjs`; see client.test.ts for the regression test.
+ */
 const authMiddleware: Middleware = {
   onRequest({ request }) {
     if (accessToken) {
+      // Mutated in place: `request.headers` is live, so there is nothing to
+      // hand back.
       request.headers.set('authorization', `Bearer ${accessToken}`);
     }
-    return request;
   },
   onResponse({ response, schemaPath }) {
     if (
@@ -118,7 +135,6 @@ const authMiddleware: Middleware = {
       // login. Fired without awaiting: this must not delay the response.
       unauthorizedHandler?.();
     }
-    return response;
   },
 };
 
@@ -151,6 +167,12 @@ export async function call<TData>(
   try {
     result = await run();
   } catch (thrown) {
+    // Logged here too. This branch catches more than a dead connection: it
+    // also catches anything openapi-fetch itself throws *after* a response has
+    // arrived, and that distinction is invisible once ApiError has flattened
+    // it to "could not reach the server". The absence of a log line here is
+    // what made the middleware bug above take so long to find.
+    logRequestFailure({ method: 'CALL', url: '(see schemaPath)' }, thrown);
     throw ApiError.fromThrown(thrown);
   }
 

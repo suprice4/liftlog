@@ -2105,3 +2105,68 @@ version that would silently rot.
 **The general lesson:** when the error message is your own catch-all, the first
 move is not to guess which failure it is hiding — it is to build the thing that
 will tell you, and to keep it afterwards. The instrument outlives the bug.
+
+### The actual cause: a cross-realm `instanceof`
+
+The device log settled it in one line. Render had answered
+`POST /auth/register 409 3ms` — the request arrived, the server replied
+"an account with that email already exists", and the app reported "could not
+reach the server". So the request was never the problem; our handling of a
+perfectly good response was.
+
+Two things pointed at the same place. "Could not reach the server" is only
+produced for `kind: 'network'`, and only `ApiError.fromThrown` creates that —
+so `call()` had taken its *catch* branch, meaning the promise rejected after
+`fetch` had already returned. And Metro printed nothing, because `call()`'s
+catch was the one failure path with no log line in it.
+
+The throw came from openapi-fetch:
+
+```js
+const result = await m.onResponse({ request, response, ... });
+if (result) {
+  if (!(result instanceof Response)) {
+    throw new Error("onResponse: must return new Response() when modifying the response");
+  }
+  response = result;
+}
+```
+
+Our auth middleware ended with `return response;` — harmless-looking, since it
+was handing back the very object it had been given. But since SDK 56 the global
+`fetch` is Expo's, and it resolves to a `FetchResponse extends
+ConcreteNativeResponse`, which is **not** a `globalThis.Response`. So
+`result instanceof Response` was false, and openapi-fetch threw on *every*
+request through the client — a 200 as readily as a 409. The only thing that
+worked was `/health`, because it deliberately uses a bare `fetch` and never
+touches the client at all. It had all worked on SDK 54 because React Native's
+own fetch returned React Native's own global `Response`.
+
+**The fix is smaller than the bug.** Both hooks only ever observe, or mutate
+`request.headers` in place, so neither has anything to hand back. Returning
+nothing skips openapi-fetch's validation entirely, and is also an honest
+description of what they do.
+
+**Why the tests could not have caught it.** `client.test.ts` already drove the
+real openapi-fetch path with a substituted global `fetch` — and passed, because
+Jest's global `Response` *is* the real one, so `instanceof` held. An
+`instanceof` check only fails when the value comes from a different realm or a
+different class, which is precisely what a test double is not. The regression
+test therefore manufactures the condition: `ForeignRealmResponse` delegates to
+a real `Response` and deliberately fails `instanceof Response`. Verified by
+restoring `return response` and watching three of the four new tests fail.
+
+**Three lessons worth keeping.**
+
+1. `instanceof` across a library boundary is a latent platform dependency. A
+   library that validates your return value by class identity will work for
+   years and then break when the platform swaps its fetch out from under you.
+   Returning nothing where nothing is needed removes the dependency.
+2. Every `catch` that flattens an error needs a log line *before* it flattens.
+   The missing log in `call()`'s catch cost more time than the bug did: it
+   turned "openapi-fetch threw after the response arrived" into "could not
+   reach the server", which sent us hunting for a network problem that did not
+   exist.
+3. One line of server log beat three carefully reasoned hypotheses. `POST
+   /auth/register 409` eliminated the entire client-to-server leg at a stroke.
+   When a system has two halves, find out which half first.
