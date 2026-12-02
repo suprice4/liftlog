@@ -17,7 +17,7 @@ export class LastPerformanceSetDto {
   @ApiProperty({ example: 5 })
   reps!: number;
 
-  @ApiProperty({ example: 8.5, nullable: true })
+  @ApiProperty({ type: Number, example: 8.5, nullable: true })
   rpe!: number | null;
 
   @ApiProperty({
@@ -44,6 +44,7 @@ export class LastPerformanceDto {
   startedAt!: Date;
 
   @ApiProperty({
+    type: String,
     example: 'Push',
     nullable: true,
     description:

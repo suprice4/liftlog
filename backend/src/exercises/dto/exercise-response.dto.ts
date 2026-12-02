@@ -23,6 +23,7 @@ export class ExerciseResponseDto {
 
   @ApiProperty({
     type: String,
+    format: 'date-time',
     nullable: true,
     example: null,
     description:

@@ -46,7 +46,7 @@ export class SessionSetResponseDto {
   @ApiProperty({ example: 8 })
   reps!: number;
 
-  @ApiProperty({ example: 8.5, nullable: true })
+  @ApiProperty({ type: Number, example: 8.5, nullable: true })
   rpe!: number | null;
 
   @ApiProperty({
@@ -75,6 +75,8 @@ export class SessionSummaryResponseDto {
   startedAt!: Date;
 
   @ApiProperty({
+    type: String,
+    format: 'date-time',
     example: '2026-11-30T18:05:00.000Z',
     nullable: true,
     description: 'Null while the session is still in progress.',
@@ -82,6 +84,7 @@ export class SessionSummaryResponseDto {
   endedAt!: Date | null;
 
   @ApiProperty({
+    type: Number,
     example: 3900,
     nullable: true,
     description: 'Null while the session is still in progress.',
@@ -89,6 +92,7 @@ export class SessionSummaryResponseDto {
   durationSeconds!: number | null;
 
   @ApiProperty({
+    type: String,
     example: 'PPL',
     nullable: true,
     description:
@@ -96,7 +100,7 @@ export class SessionSummaryResponseDto {
   })
   splitName!: string | null;
 
-  @ApiProperty({ example: 'Push', nullable: true })
+  @ApiProperty({ type: String, example: 'Push', nullable: true })
   splitDayName!: string | null;
 
   @ApiProperty({
@@ -118,6 +122,7 @@ export class SessionSummaryResponseDto {
 
 export class SessionDetailResponseDto extends SessionSummaryResponseDto {
   @ApiProperty({
+    type: String,
     format: 'uuid',
     nullable: true,
     description:
@@ -125,7 +130,7 @@ export class SessionDetailResponseDto extends SessionSummaryResponseDto {
   })
   splitDayId!: string | null;
 
-  @ApiProperty({ example: 'Bench moved well.', nullable: true })
+  @ApiProperty({ type: String, example: 'Bench moved well.', nullable: true })
   notes!: string | null;
 
   @ApiProperty({
@@ -157,6 +162,7 @@ export class SessionPageResponseDto {
   items!: SessionSummaryResponseDto[];
 
   @ApiProperty({
+    type: String,
     nullable: true,
     description:
       'Pass as `cursor` to fetch the next page. Null on the last page.',
