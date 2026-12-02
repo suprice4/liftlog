@@ -96,6 +96,21 @@ HTTP against a real Supabase instance).
 | An unhealthy instance receiving traffic | `healthCheckPath: /health`, which does a real `SELECT 1` and answers 503 when the database is unreachable, so a paused Supabase project fails the deploy instead of shipping an API that 500s on every query | `render.yaml`, `src/health/health.service.ts` | `src/health/health.service.spec.ts`; `test/health.e2e-spec.ts` |
 | A deployment that builds but does not work | `npm run smoke -- <baseUrl>` drives register -> me -> 35 seeded exercises -> split -> session -> idempotent set + replay -> finish -> last-performance -> account deletion against the live URL, and exits non-zero on any failure | `backend/scripts/smoke.ts` | Verified: 12/12 against a local production build |
 
+## The mobile client
+
+The API is the security boundary, so nothing below is load-bearing on its own -
+a client can be patched. These are the client-side obligations that come with
+holding a bearer token on a device.
+
+| Threat | Mitigation | Where | Proof |
+|---|---|---|---|
+| A stolen or backed-up device yielding a 7-day account token | The JWT is stored with `expo-secure-store`, which is the iOS Keychain (and the Android Keystore): hardware-backed and excluded from plain-text backups. Never AsyncStorage, which is an unencrypted file in the app sandbox - and the test device is jailbroken | `mobile/src/auth/token-store.ts` | Mocked in `mobile/jest.setup.ts`; no plaintext persistence path exists in the app |
+| A dead or revoked token leaving the app in a half-signed-in state | One `openapi-fetch` middleware treats any 401 as "the token is gone": it clears the Keychain entry, the in-memory token and the whole query cache, and the router's guard sends the user to login | `mobile/src/api/client.ts`, `mobile/src/auth/auth-context.tsx` | `mobile/src/auth/redirect.test.ts` |
+| One user's cached data being shown to the next | `queryClient.clear()` on every sign-out and on every forced 401 sign-out, not just a state reset | `mobile/src/auth/auth-context.tsx` | - |
+| A mistyped delete-account password signing the user out instead of failing | `DELETE /users/me` is exempt from the global 401 rule, along with login and register. The backend returns 401 for `'Password is incorrect'`, which is indistinguishable from an expired token at the HTTP level, so the exemption is by route, not by message | `mobile/src/api/client.ts` (`PATHS_EXEMPT_FROM_GLOBAL_401`) | Manual: wrong password on Settings leaves the session intact |
+| A borrowed phone erasing every logged workout | Deletion needs the password re-typed behind a two-step confirmation, which is the backend's rule (Task 8) surfaced in the UI. A valid token alone is not enough | `mobile/app/(app)/settings.tsx`, `backend/src/users/users.service.ts` | `backend/test/users.e2e-spec.ts` |
+| A secret leaking into the JS bundle | `EXPO_PUBLIC_*` values are inlined into the bundle by Metro, so the convention is enforced by naming: the only such variable is the API base URL. `.env` is gitignored (`.env`, `.env.*`, with `!.env.example`) | `mobile/.gitignore`, `mobile/src/api/config.ts` | - |
+
 ## Known limitations
 
 These are real gaps. They are listed because a portfolio project that claims
@@ -263,3 +278,19 @@ to be airtight is less believable than one that knows where it is thin.
   case-insensitive constraint needs a functional unique index on
   `lower(name)`, which Prisma's schema language cannot express. The cost of
   losing the race is one duplicate row in one user's own list.
+- **The mobile client trusts the transport, and nothing more.** There is no
+  certificate pinning, no jailbreak or root detection and no app attestation,
+  so a user who controls the device can read the token out of their own
+  Keychain or point the app at a proxy. That is accepted: the token only ever
+  authorises that user's own data, and every query on the server is scoped to
+  the authenticated user, so the worst case is a user attacking themselves.
+- **Signing out is local only.** There is no server-side logout, because the
+  token is stateless and valid until it expires - dropping it from the
+  Keychain is the whole of signing out. A token already copied off the device
+  survives a sign-out. This is the same gap as "no revocation" above, seen
+  from the client.
+- **`EXPO_PUBLIC_API_URL` is part of the bundle, not a runtime setting.** A
+  development build pointed at a laptop cannot be repointed without rebuilding,
+  and conversely a bundle built against a local IP would be useless if shared.
+  Only a nuisance today; it would matter if staging and production builds ever
+  shipped side by side.

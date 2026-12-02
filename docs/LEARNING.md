@@ -1591,3 +1591,328 @@ follow:
    dashboard edit and a restart instead of a release — with the measured
    default still in the code so a missing variable cannot silently reintroduce
    the bug.
+
+---
+
+## Task 9a — Expo foundation and auth
+
+> First mobile task. Paths in this section are relative to `mobile/`, not
+> `backend/`.
+
+### Expo and Expo Go, and why the SDK is pinned to 54
+
+**Expo** is a managed layer over React Native: a curated set of native modules
+(camera, Keychain, SQLite) with one JS API each, a bundler config that works
+out of the box, and a build service. **Expo Go** is a pre-built host app from
+the App Store that already contains those native modules, so a JS bundle can
+be loaded into it over Wi-Fi and run on a real phone with no Xcode and no
+Mac. That is the entire reason this project can be developed on Windows.
+
+The trade is that Expo Go contains *one* fixed set of native modules — the one
+matching its SDK version. So two constraints bite:
+
+1. **The app's SDK must match the installed Expo Go's SDK.** Expo Go on the
+   App Store serves SDK 54; 55 and later are not published there. So SDK 54.
+2. **Only libraries already inside Expo Go can be used.** Adding a library
+   with its own native code (not just JS) means Expo Go can no longer run the
+   app, and the workflow changes to a *development build* — a custom Expo Go,
+   compiled with that module included, sideloaded as an IPA. Everything in
+   this task is Expo Go compatible; `expo-doctor` in CI is what notices when
+   that stops being true.
+
+Verifying the pin, concretely: `node -e "require('expo/package.json').version"`
+reports 54.0.38, and `npx expo-doctor` passes its "packages match versions
+required by installed Expo SDK" check, which is the one that catches a
+sibling package (react-native, jest-expo, babel-preset-expo) drifting off the
+SDK 54 matrix. The device floor is separate and not the binding constraint:
+SDK 54 builds target iOS 15.1+, and the iPhone X is on 16.7.
+
+**Spring Boot parallel.** Expo's SDK version is a BOM. `npx expo install X`
+is `spring-boot-starter`-style curation: it picks the version of X that the
+rest of the SDK was tested against, instead of the newest. Plain `npm install`
+is `mvn dependency` with no dependency management section — and it is how two
+copies of `expo-font` ended up in the tree during this task, one at 14 (SDK
+54's) and one at 58 (newest), because `@expo/vector-icons` has it as a peer
+and npm resolved it on its own.
+
+### expo-router: file-based routing, and route groups
+
+`expo-router` is Next.js's app router for React Native. A file in `app/` *is*
+a route: `app/(auth)/login.tsx` is `/login`. A folder in parentheses is a
+**group**: it shares a layout and organises files but adds nothing to the URL,
+so `app/(app)/index.tsx` is `/`, not `/app`.
+
+Groups are what make a signed-out shell and a signed-in shell coexist:
+
+```
+app/_layout.tsx        providers + the auth guard, wrapping everything
+app/(auth)/_layout.tsx a plain Stack: login, register
+app/(app)/_layout.tsx  a Tabs bar: home, settings
+```
+
+`_layout.tsx` is `layout.tsx` in Next terms — the shell its folder's routes
+render inside, and the only place app-wide providers can go.
+
+**Web React comparison.** In React Router you would write a `<ProtectedRoute>`
+wrapper component. Here the guard lives in the root layout and reads
+`useSegments()`, which returns the current route as its segments *including*
+the group names: `['(auth)', 'login']`. The decision itself was pulled out
+into `src/auth/redirect.ts` as a pure function:
+
+```ts
+resolveRedirect('signedOut', ['(app)', 'settings'])  // '/login'
+resolveRedirect('signedIn',  ['(auth)', 'login'])    // '/'
+resolveRedirect('loading',   anything)               // null
+```
+
+Pure, so it is unit tested with no renderer and no navigation mock — the same
+reason the backend's logic lives in services rather than controllers. One of
+its tests asserts *idempotence*: applying the result again returns null. A
+redirect loop on a phone does not throw, it just freezes.
+
+### "No flash of the wrong screen"
+
+Three things must finish before the app knows what to render: read the
+Keychain, ping `/health`, call `/auth/me`. Until then the native splash screen
+stays up (`SplashScreen.preventAutoHideAsync()` at module scope in
+`src/splash.ts`, before React mounts) and `RootNavigator` returns `null`
+rather than a navigator. There is nothing on screen to flash. The splash comes
+down from exactly two places, whichever gets there first, hence the idempotent
+`hideSplashOnce()`.
+
+### expo-secure-store, and why not AsyncStorage
+
+AsyncStorage is React Native's `localStorage`: an unencrypted file in the app
+sandbox. `expo-secure-store` is the iOS **Keychain** (and the Android
+Keystore): hardware-backed, and excluded from plain-text backups. The thing
+being stored is a 7-day bearer token for the whole account, and the test
+device is jailbroken, so a readable file is not a hypothetical.
+
+The web has no real equivalent. The closest idea is an `httpOnly` cookie,
+where the browser holds the credential and JS never sees it — the difference
+being that here the app *does* hold it and has to attach it by hand.
+
+`src/auth/token-store.ts` swallows read and delete failures on purpose: a
+missing token and an unreadable one both lead to the login screen, and signing
+out must never fail because a key was already gone.
+
+### Generated API types: the contract as a build artifact
+
+`openapi-typescript` turns the backend's OpenAPI document into a `paths` type;
+`openapi-fetch` is a ~5kB wrapper over `fetch` that takes that type and makes
+the URL, path params, body and response all type-checked. Mistyping a route or
+reading a field the server does not return is a compile error.
+
+```powershell
+npm run gen:api                             # live API
+npm run gen:api -- http://localhost:3000    # local backend
+```
+
+Nest serves the document next to Swagger UI: `SwaggerModule.setup('api/docs')`
+also mounts **`/api/docs-json`**. That path is not separately configurable,
+which is why `scripts/gen-api.mjs` hard-codes it.
+
+The generated file is **committed**. Two reasons, both about diffs: the app
+builds on a fresh clone with no network and no backend, and a change to the
+API contract shows up as a reviewable diff in the mobile repo instead of as a
+runtime surprise.
+
+**This immediately found a real backend bug.** `@ApiProperty({ nullable: true })`
+with no `type:` makes `@nestjs/swagger` fall back to `type: object`, so eleven
+nullable response fields were documented as freeform objects. Swagger UI shows
+that without complaint; `openapi-typescript` turns it into
+`Record<string, never> | null`, which would have made `endedAt`,
+`durationSeconds`, `splitName`, `splitDayName`, `splitDayId`, `notes`,
+`nextCursor` and `rpe` unusable. Fixed in the backend first, in its own
+commit.
+
+**The general lesson:** documentation nobody machine-reads is documentation
+nobody checks. Generating a client is a test of the spec. The same is true of
+Spring's `springdoc-openapi` — the annotation compiles whether or not it says
+anything useful.
+
+### One error type for every failure
+
+`src/api/errors.ts` is the most-tested file in the app, because every failure
+the user ever sees goes through it. The backend's `AllExceptionsFilter`
+guarantees one body shape for every error, which makes this possible:
+
+```
+{ statusCode, error, message, path, timestamp, requestId, details? }
+```
+
+`ApiError` normalises three cases into one:
+
+| Case | `kind` | `statusCode` |
+|---|---|---|
+| the server answered 4xx/5xx | `http` | the real status |
+| the request never arrived | `network` | 0 |
+| given up on before an answer | `timeout` | 0 |
+
+Details worth knowing:
+
+- `message` is a string, **or an array** for a validation 400. Both are
+  handled: the array is kept in `fieldMessages` and joined for display.
+- `parseErrorBody` is deliberately *total*. Render's load balancer answers
+  with HTML when the instance is down, so "the body is the standard shape" is
+  an assumption that will be violated in production.
+- **`Retry-After` may be seconds or an HTTP date** (RFC 9110). The backend's
+  lockout sends seconds; a proxy is free to send a date. Both are parsed, and
+  `formatRetryAfter` rounds minutes **up** — telling someone to wait 14
+  minutes when it is 14m40s earns them a second lockout.
+- `requestId` is surfaced in the UI on a 5xx only. It is the one string that
+  finds the request in the backend's pino logs.
+
+`openapi-fetch` never throws for an HTTP error — it returns `{ data, error }`,
+Go style — but lets a network failure reject. `call()` in `src/api/client.ts`
+funnels both through `ApiError`, so every caller and TanStack Query see
+exactly one failure type.
+
+### The 401 rule, and the exemption that matters
+
+Any 401 means the token is dead: drop it, clear the query cache, go to login.
+That lives in an `openapi-fetch` middleware rather than in each call site.
+
+Three routes are **exempt**, in `PATHS_EXEMPT_FROM_GLOBAL_401`:
+
+- `/auth/login` and `/auth/register` — a 401 there is bad credentials, and
+  there is no session to lose.
+- **`DELETE /users/me`** — it 401s when the re-typed password is wrong
+  (`users.service.ts`: `'Password is incorrect'`). Without the exemption,
+  fat-fingering the confirmation would sign you out. Found by reading the
+  backend rather than by testing, which is the argument for having written it.
+
+The token lives in a module variable, not React state: the client is not a
+component and must not re-render to pick up a new token. The sign-out callback
+is *injected* (`setUnauthorizedHandler`) so the provider imports the client
+and never the reverse — the same require-cycle discipline that made
+`HashingModule` its own module in Task 8.
+
+### TanStack Query: why server state is not `useState` or Context
+
+Data the server owns is not this app's state, it is a **cache of someone
+else's state**. `useState` means hand-writing five things every time: loading
+and error flags, staleness, de-duplicating the same request from two screens,
+invalidating after a mutation, and refetching on foreground. Context is not
+better — it solves *sharing*, not *freshness*, and every consumer re-renders
+on every change.
+
+TanStack Query keeps a keyed cache outside React. A component declares what it
+needs and reads `data` / `isPending` / `error`. Same library as on the web;
+only the environment signals have to be wired up, because React Native has no
+`window`:
+
+```ts
+AppState.addEventListener('change', (s) => focusManager.setFocused(s === 'active'));
+```
+
+The two defaults that are decisions rather than taste:
+
+- **Queries retry, mutations never.** GETs are idempotent, and the retry
+  predicate only retries what could plausibly work — network, timeout, 429,
+  5xx — because retrying a 404 just makes the user wait three times as long
+  for the same answer. A POST that times out *may have succeeded*; a blind
+  retry would log the set twice. Task 7's client-generated set ids exist so
+  that retrying can be made safe **explicitly, per endpoint**, which is not
+  the same as a global default.
+- **`queryClient.clear()` on sign-out.** One user's cached exercises must
+  never be visible to the next.
+
+Client state — form fields, which tab is open — still belongs in `useState`.
+The dividing question is "does the server own it".
+
+### The cold-start screen
+
+The API is on Render's free tier: it spins down after 15 minutes idle and
+takes about a minute to wake. Without handling, the first launch of the day
+looks like a broken app — the login button does nothing for 60 seconds, then
+works.
+
+`ServerGate` pings `/health` (the only unauthenticated, un-throttled route)
+with a 90-second timeout and three outcomes: fast answer → render the app and
+never show anything; slow → a calm panel naming the cause; failure → the error
+and a Retry button.
+
+The detail that makes it not annoying is the **1.5-second grace period**. A
+warm server answers in well under that, so the panel never flashes on a normal
+launch. A spinner that appears for 200ms is worse than no spinner.
+
+**The general lesson:** naming a cost turns a bug report into a known
+limitation. "Free hosting sleeps when idle" is a sentence; a 60-second dead
+button is not.
+
+### Mirroring validation on the client
+
+`src/auth/validation.ts` re-states the DTO rules — email `@MaxLength(254)`,
+password 8–72 on register, name 50. Not for security: the server validates
+again and is the only thing that decides. It is to avoid paying a round trip
+to Singapore for a typo.
+
+The subtle part is copied deliberately: **login validation is looser than
+register validation**. `LoginDto` has no `@MinLength`, because rejecting a
+7-character login would leak that the stored password is longer, and would
+lock out anyone whose password predates a rule change. The client mirrors
+that, and the test says why.
+
+### iPhone X specifics
+
+- **Safe areas.** `SafeAreaView` from `react-native-safe-area-context` (not
+  the one in `react-native`, which only insets the top, and only on iOS). Without
+  it a title sits under the notch and a button sits under the home indicator,
+  where it is not just ugly but untappable.
+- **44pt tap targets**, per Apple's HIG — and about what a thumb between sets
+  needs. It is a theme constant, so it is not re-decided per component.
+- **`KeyboardAvoidingView` behaviour differs by platform**: `padding` on iOS,
+  which slides the view; `height` on Android, which already resizes the window,
+  so `padding` double-counts.
+- **Autofill props are not decoration.** `autoComplete`, `textContentType`,
+  `keyboardType` and `autoCapitalize` are the difference between iOS offering
+  a saved password and the user typing an email with a capital first letter.
+  `newPassword` on register is what makes iOS offer to *generate* one.
+
+### Account deletion is a shipping requirement
+
+App Store Review Guideline 5.1.1(v): an app that creates accounts must offer
+deletion in-app. That is why `DELETE /users/me` exists (Task 8) and why
+Settings has a danger zone. The flow is two-step — native confirm dialog, then
+a password panel — because there is no undo: the backend deletes sessions and
+the user row in one `$transaction`.
+
+`Alert.prompt` was not used: it is iOS-only, and the Android test pass is Task
+9d's problem but should not be made harder here.
+
+### Things that bit, worth remembering
+
+- **`babel.config.js` is required for Jest, not for Metro.** Metro applies
+  `babel-preset-expo` on its own, so `expo start` works without it, and the
+  SDK 54 template ships no such file. Jest has no such default, and dies on
+  the Flow annotations in `react-native/jest/setup.js` with a confusing
+  `SyntaxError: Unexpected token, expected ","`. `babel-preset-expo` also has
+  to be an explicit devDependency.
+- **`jest-expo` not `jest-expo/ios` runs every suite once per platform**,
+  including web. There is no web target here, so the preset is pinned to iOS.
+- **npm installs optional peer dependencies.** `expo-router` lists `react-dom`
+  as optional; removing it from the template let npm float to `react-dom@19.3`,
+  which demands a newer `react` than SDK 54 pins, and the install failed with
+  `ERESOLVE`. Pinned to `19.1.0` to match.
+- **`npx expo export` is the cheapest "does it actually run" check on CI.** It
+  catches what `tsc` cannot: a module Metro resolves differently, a missing
+  asset, an uninstalled plugin. It is in `mobile-ci.yml` alongside
+  `expo-doctor`, which is the actual guard on the SDK 54 pin.
+- `npm audit` reports high-severity findings in the Expo toolchain's
+  transitive dependencies (`image-size`, `decode-uri-component`). They are
+  build-time Metro dependencies, not code shipped in the bundle, and
+  `npm audit fix --force` would break the SDK pin. Left alone, deliberately.
+
+### Interview questions this answers
+
+- Why not store a JWT in AsyncStorage?
+- What is the difference between client state and server state, and why does
+  that change which tool you reach for?
+- Why would you generate API types instead of hand-writing them, and what does
+  that catch that tests do not?
+- How do you prevent a flash of the wrong screen during an async auth check?
+- Why retry a GET but never a POST?
+- `Retry-After`: what are its two formats, and which way do you round?
+- How does file-based routing express authorisation, and how do you test a
+  redirect guard without a renderer?
