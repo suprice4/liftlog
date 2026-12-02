@@ -30,3 +30,62 @@ updates:
         patterns: ['*']
     commit-message:
       prefix: chore
+
+  # Mobile npm dependencies. Same grouping idea as the backend, plus a long
+  # ignore list: in an Expo app the SDK version is not one package's version,
+  # it is a whole matrix - expo, react, react-native, every expo-* module,
+  # jest-expo and babel-preset-expo all move together, and `npx expo install`
+  # is what knows the correct combination.
+  #
+  # We are pinned to **SDK 54 on purpose**: Expo Go on the App Store serves
+  # SDK 54, and the target device is an iPhone X stuck on iOS 16.7. A
+  # Dependabot PR bumping `expo` to 55 would be unmergeable and would waste a
+  # review every week, so anything above a patch on the SDK matrix is ignored
+  # here and handled deliberately with `npx expo install --check`.
+  - package-ecosystem: npm
+    directory: /mobile
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      mobile-minor-and-patch:
+        patterns: ['*']
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+      include: scope
+    ignore:
+      # The SDK itself, and everything versioned in lockstep with it.
+      - dependency-name: expo
+        update-types:
+          ['version-update:semver-major', 'version-update:semver-minor']
+      - dependency-name: expo-*
+        update-types:
+          ['version-update:semver-major', 'version-update:semver-minor']
+      - dependency-name: '@expo/*'
+        update-types: ['version-update:semver-major']
+      - dependency-name: jest-expo
+        update-types:
+          ['version-update:semver-major', 'version-update:semver-minor']
+      - dependency-name: babel-preset-expo
+        update-types:
+          ['version-update:semver-major', 'version-update:semver-minor']
+      # React Native uses 0.x, so its "minor" is its real major.
+      - dependency-name: react-native
+        update-types:
+          ['version-update:semver-major', 'version-update:semver-minor']
+      - dependency-name: react-native-*
+        update-types:
+          ['version-update:semver-major', 'version-update:semver-minor']
+      - dependency-name: react
+        update-types:
+          ['version-update:semver-major', 'version-update:semver-minor']
+      - dependency-name: react-dom
+        update-types:
+          ['version-update:semver-major', 'version-update:semver-minor']
+      # Held at 29 to match jest-expo 54. Jest 30 is a separate decision.
+      - dependency-name: jest
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@types/jest'
+        update-types: ['version-update:semver-major']

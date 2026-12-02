@@ -1,6 +1,7 @@
 # LiftLog
 
 [![Backend CI](https://github.com/suprice4/liftlog/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/suprice4/liftlog/actions/workflows/backend-ci.yml)
+[![Mobile CI](https://github.com/suprice4/liftlog/actions/workflows/mobile-ci.yml/badge.svg)](https://github.com/suprice4/liftlog/actions/workflows/mobile-ci.yml)
 
 LiftLog is a mobile gym tracker. You define a workout split (push/pull/legs,
 upper/lower, whatever you run), start a session from one of its days, and log
@@ -52,7 +53,7 @@ FitnessTracker/          git root (monorepo)
 │   ├── DEPLOY.md        runbook: first deploy, migrations, rollback, incidents
 │   └── LEARNING.md      concepts behind each task, with Spring Boot comparisons
 ├── backend/             NestJS API  → backend/README.md
-└── mobile/              Expo app (not started yet)
+└── mobile/              Expo app    → mobile/README.md
 ```
 
 ## Getting started
@@ -66,6 +67,17 @@ npm run start:dev
 
 Then open http://localhost:3000/api/docs. See
 [backend/README.md](backend/README.md) for scripts and environment variables.
+
+The app talks to the live API by default, so it needs no backend running:
+
+```bash
+cd mobile
+npm install
+npx expo start           # scan the QR code with the iPhone Camera app
+```
+
+See [mobile/README.md](mobile/README.md) for the Expo Go setup, what to do when
+the phone cannot reach Metro, and why the SDK is pinned to 54.
 
 ## Deployment
 

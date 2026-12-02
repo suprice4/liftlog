@@ -1,0 +1,63 @@
+name: Mobile CI
+
+# Scoped with `paths`, so a backend-only commit does not spend a runner here
+# and vice versa. `render.yaml`'s autoDeployTrigger: checksPass waits on every
+# required check, so keeping the two pipelines independent also keeps a mobile
+# change from gating an API deploy.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/mobile-ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/mobile-ci.yml'
+
+concurrency:
+  group: mobile-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: typecheck, lint and unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: mobile/.node-version
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - run: npm ci
+
+      # No EXPO_PUBLIC_API_URL is set, on purpose: the app falls back to the
+      # live Render URL, and nothing in this job makes a network call. The
+      # OpenAPI types are committed, so `npm run gen:api` is never part of CI -
+      # a contract change has to be generated and reviewed as a diff.
+      - run: npm run typecheck
+
+      - run: npm run lint
+
+      - run: npm test
+
+      # Catches what typecheck cannot: a module Metro can resolve differently
+      # from tsc, a missing asset, a plugin that is not installed. This is the
+      # closest thing to "does it actually start on the phone" that a Linux
+      # runner can do.
+      - name: Bundle for iOS
+        run: npx expo export --platform ios --output-dir .expo/ci-export
+
+      # Version drift between an Expo SDK and its sibling packages is the most
+      # common way an Expo app breaks, and it never shows up as a type error.
+      # This is also the guard on the SDK 54 pin.
+      - name: expo-doctor
+        run: npx expo-doctor
