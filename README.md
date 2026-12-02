@@ -31,7 +31,7 @@ estimator.
 
 | Layer | Choice |
 |---|---|
-| Mobile | React Native + Expo SDK 54 (TypeScript), iOS-first |
+| Mobile | React Native + Expo SDK 58 (TypeScript), iOS-first |
 | Backend | NestJS 12 (TypeScript) |
 | ORM | Prisma 7 (`prisma-client` generator + `@prisma/adapter-pg`) |
 | Database | Supabase Postgres |

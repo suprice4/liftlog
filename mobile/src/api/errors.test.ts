@@ -4,6 +4,7 @@ import {
   formatRetryAfter,
   parseErrorBody,
   parseRetryAfter,
+  TimeoutError,
 } from './errors';
 
 /**
@@ -199,6 +200,40 @@ describe('ApiError.fromThrown', () => {
     expect(error.message).toBe(
       'The server took too long to answer. Try again.',
     );
+  });
+
+  it('recognises our own TimeoutError', () => {
+    const error = ApiError.fromThrown(new TimeoutError());
+
+    expect(error.kind).toBe('timeout');
+    expect(error.statusCode).toBe(0);
+    expect(error.isRetryable).toBe(true);
+  });
+
+  it("does not mistake Expo's FetchError wrapper for a dropped connection", () => {
+    // Since SDK 56 the global fetch is Expo's. It wraps an abort in a
+    // FetchError, which is a plain Error subclass that never sets `name`, so
+    // `name === 'AbortError'` is false and sniffing the error would classify
+    // every timeout as a network failure. This is the shape it produces.
+    const expoFetchError = new Error(
+      'fetch failed: The operation was aborted.',
+    );
+    expect(expoFetchError.name).toBe('Error');
+
+    // Sniffed on its own, it reads as a network failure - which is exactly why
+    // the client tells us instead, by throwing TimeoutError.
+    expect(ApiError.fromThrown(expoFetchError).kind).toBe('network');
+    expect(ApiError.fromThrown(new TimeoutError()).kind).toBe('timeout');
+  });
+
+  it('still recognises a DOMException-style abort from the body stream', () => {
+    // The other abort path: a request aborted mid-flight surfaces while the
+    // response body is read, as a DOMException named AbortError, which never
+    // passes through the client's own catch.
+    const streamAbort = Object.assign(new Error('The operation was aborted.'), {
+      name: 'AbortError',
+    });
+    expect(ApiError.fromThrown(streamAbort).kind).toBe('timeout');
   });
 
   it('passes an ApiError straight through', () => {

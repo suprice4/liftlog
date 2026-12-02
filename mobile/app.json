@@ -7,7 +7,7 @@
     "icon": "./assets/images/icon.png",
     "scheme": "liftlog",
     "userInterfaceStyle": "dark",
-    "newArchEnabled": true,
+    "platforms": ["ios", "android"],
     "ios": {
       "bundleIdentifier": "dev.liftlog.app",
       "supportsTablet": false
@@ -20,7 +20,6 @@
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
-      "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false
     },
     "plugins": [

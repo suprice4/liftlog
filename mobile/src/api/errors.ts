@@ -29,6 +29,26 @@ interface ErrorBody {
   details?: unknown;
 }
 
+/**
+ * Thrown by the client's own fetch wrapper when *it* gave up on a request.
+ *
+ * This exists because the abort cannot be reliably recognised from the error.
+ * Since SDK 56, `globalThis.fetch` is Expo's implementation, and it wraps an
+ * abort in a `FetchError` - a plain `Error` subclass that never sets `name`,
+ * so `name === 'AbortError'` is false. Which of the two paths an abort takes
+ * depends on whether it lands while the request is in flight (a DOMException
+ * named AbortError, reading the body) or before it starts (a FetchError), so
+ * sniffing the error is guesswork. The wrapper owns the AbortController and
+ * therefore simply knows, and says so.
+ */
+export class TimeoutError extends Error {
+  constructor(message = 'Request timed out') {
+    super(message);
+    this.name = 'TimeoutError';
+    Object.setPrototypeOf(this, TimeoutError.prototype);
+  }
+}
+
 const GENERIC_MESSAGE = 'Something went wrong. Please try again.';
 const NETWORK_MESSAGE =
   'Could not reach the server. Check your connection and try again.';
@@ -110,18 +130,23 @@ export class ApiError extends Error {
   }
 
   /**
-   * Build from whatever `fetch` threw. React Native rejects with a plain
-   * TypeError on a dropped connection, and with an AbortError when an
-   * AbortSignal.timeout fires, neither of which carries a status.
+   * Build from whatever `fetch` threw: a dropped connection, or a timeout.
+   * Neither carries a status.
+   *
+   * `TimeoutError` is the reliable signal, raised by this app's own wrapper.
+   * The `name === 'AbortError'` check stays as a second route, because an
+   * abort that lands while the response body is being read surfaces as a
+   * DOMException from the stream rather than through the wrapper's catch.
    */
   static fromThrown(thrown: unknown): ApiError {
     if (thrown instanceof ApiError) return thrown;
 
     const aborted =
-      typeof thrown === 'object' &&
-      thrown !== null &&
-      'name' in thrown &&
-      (thrown as { name?: unknown }).name === 'AbortError';
+      thrown instanceof TimeoutError ||
+      (typeof thrown === 'object' &&
+        thrown !== null &&
+        'name' in thrown &&
+        (thrown as { name?: unknown }).name === 'AbortError');
 
     return new ApiError({
       message: aborted ? TIMEOUT_MESSAGE : NETWORK_MESSAGE,

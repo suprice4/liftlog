@@ -37,11 +37,16 @@ updates:
   # jest-expo and babel-preset-expo all move together, and `npx expo install`
   # is what knows the correct combination.
   #
-  # We are pinned to **SDK 54 on purpose**: Expo Go on the App Store serves
-  # SDK 54, and the target device is an iPhone X stuck on iOS 16.7. A
-  # Dependabot PR bumping `expo` to 55 would be unmergeable and would waste a
-  # review every week, so anything above a patch on the SDK matrix is ignored
-  # here and handled deliberately with `npx expo install --check`.
+  # We are held on **SDK 58**, because that is the Expo Go installed on the
+  # test phone. The App Store ships one Expo Go and it supports exactly one
+  # SDK, so the project's SDK is not a free choice - it tracks whatever that
+  # app is. Upgrading is therefore a deliberate step taken when Expo Go moves
+  # (`npx expo install expo@^NN --fix`, then the migration guide), never a
+  # weekly dependency PR: an SDK major from Dependabot would be unmergeable
+  # until the store catches up, and unopenable on the phone once it had.
+  #
+  # Patches within the SDK matrix are allowed through, since those are the
+  # SDK's own bug fixes.
   - package-ecosystem: npm
     directory: /mobile
     schedule:
@@ -84,8 +89,20 @@ updates:
       - dependency-name: react-dom
         update-types:
           ['version-update:semver-major', 'version-update:semver-minor']
-      # Held at 29 to match jest-expo 54. Jest 30 is a separate decision.
+      # Held at 30 to match jest-expo 58, which is versioned with the SDK.
       - dependency-name: jest
         update-types: ['version-update:semver-major']
       - dependency-name: '@types/jest'
         update-types: ['version-update:semver-major']
+      # eslint-config-expo is also versioned with the SDK (58.x).
+      - dependency-name: eslint-config-expo
+        update-types:
+          ['version-update:semver-major', 'version-update:semver-minor']
+      # TypeScript is chosen by `expo install --fix` (6.0.3 on SDK 58), and
+      # @types/react has to match the React the SDK pins.
+      - dependency-name: typescript
+        update-types:
+          ['version-update:semver-major', 'version-update:semver-minor']
+      - dependency-name: '@types/react'
+        update-types:
+          ['version-update:semver-major', 'version-update:semver-minor']

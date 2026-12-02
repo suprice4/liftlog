@@ -44,17 +44,37 @@ In order, these fix almost every case:
    npm run start:tunnel      # = npx expo start --tunnel
    ```
 
-### Why Expo SDK 54 is pinned
+### Why the SDK is held at 58
 
-Expo Go on the App Store serves **SDK 54**; SDK 55 and later are not published
-there, so an app on a newer SDK simply will not open in the App Store build of
-Expo Go. The iPhone X on iOS 16.7.16 cannot be upgraded, and SDK 54 targets
-iOS 15.1+, so it is comfortably supported.
+**The rule: the app's Expo SDK must match the Expo Go installed on the phone.**
+Expo Go supports exactly one SDK, and the App Store ships one Expo Go, so this
+is not a free choice — it tracks whatever that app happens to be. Right now
+that is **SDK 58**.
 
-**Do not upgrade the SDK without asking.** Dependabot is configured to ignore
-Expo SDK majors for this reason. Going to SDK 55+ would mean sideloading an
-Expo Go build from `sign.expo.dev`, or making a development build — a different
-workflow, not a version bump.
+Checking it takes one command: `npx expo start`. If the versions disagree, Expo
+Go says so the moment it opens the project (_"the installed Expo Go is for SDK
+NN, the project uses SDK MM"_). That check beats any changelog, which is only
+ever a snapshot of the day it was written — this project was first built on SDK
+54 on exactly that mistaken basis.
+
+The device constraint is separate, and worth keeping an eye on: SDK 56 raised
+the minimum to **iOS 16.4**, and the iPhone X is stuck on 16.7.16, its last
+version. That is a margin of 0.3. An SDK that ever requires iOS 17 ends Expo Go
+on this phone, and the fallback is a development build sideloaded as an IPA
+(the phone is jailbroken).
+
+**Do not change the SDK without asking.** Dependabot ignores the whole SDK
+matrix above patch level for this reason. When Expo Go does move:
+
+```powershell
+npx expo install expo@^NN --fix     # never hand-edit the versions
+npx expo-doctor
+```
+
+Then read the migration guide for **every** SDK being jumped over, not just the
+newest. If `--fix` dies part-way through, delete `node_modules` and
+`package-lock.json`, `npm install`, and re-run `npx expo install --fix` — the
+first pass updates `dependencies`, the second catches `devDependencies`.
 
 ## Scripts
 

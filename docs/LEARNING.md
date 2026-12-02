@@ -1599,7 +1599,7 @@ follow:
 > First mobile task. Paths in this section are relative to `mobile/`, not
 > `backend/`.
 
-### Expo and Expo Go, and why the SDK is pinned to 54
+### Expo and Expo Go, and what decides the SDK version
 
 **Expo** is a managed layer over React Native: a curated set of native modules
 (camera, Keychain, SQLite) with one JS API each, a bundler config that works
@@ -1611,8 +1611,9 @@ Mac. That is the entire reason this project can be developed on Windows.
 The trade is that Expo Go contains *one* fixed set of native modules — the one
 matching its SDK version. So two constraints bite:
 
-1. **The app's SDK must match the installed Expo Go's SDK.** Expo Go on the
-   App Store serves SDK 54; 55 and later are not published there. So SDK 54.
+1. **The app's SDK must match the installed Expo Go's SDK.** Not "a supported
+   SDK" — *the* one. There is one Expo Go on the App Store, so the project's
+   SDK is decided by Apple's current listing, not by us. It is SDK 58 today.
 2. **Only libraries already inside Expo Go can be used.** Adding a library
    with its own native code (not just JS) means Expo Go can no longer run the
    app, and the workflow changes to a *development build* — a custom Expo Go,
@@ -1620,12 +1621,21 @@ matching its SDK version. So two constraints bite:
    this task is Expo Go compatible; `expo-doctor` in CI is what notices when
    that stops being true.
 
-Verifying the pin, concretely: `node -e "require('expo/package.json').version"`
-reports 54.0.38, and `npx expo-doctor` passes its "packages match versions
+Verifying it, concretely: `node -e "require('expo/package.json').version"`
+reports 58.1.0, and `npx expo-doctor` passes its "packages match versions
 required by installed Expo SDK" check, which is the one that catches a
-sibling package (react-native, jest-expo, babel-preset-expo) drifting off the
-SDK 54 matrix. The device floor is separate and not the binding constraint:
-SDK 54 builds target iOS 15.1+, and the iPhone X is on 16.7.
+sibling package (react-native, jest-expo, babel-preset-expo, eslint-config-expo)
+drifting off the SDK matrix.
+
+The device floor is a *separate* constraint, and it is the one with a deadline:
+SDK 56 raised the minimum to **iOS 16.4**, and the iPhone X is permanently on
+16.7.16. A margin of 0.3. The day an SDK requires iOS 17, Expo Go on this phone
+is finished and the only route left is a development build.
+
+> **This section originally said the App Store capped at SDK 54, and the app
+> was built on 54 because of it.** It did not, or no longer did: Expo Go on the
+> phone was 58, and the project would not open. See "The SDK 54 to 58 upgrade"
+> at the end of this section — the lesson there is the most useful thing in it.
 
 **Spring Boot parallel.** Expo's SDK version is a BOM. `npx expo install X`
 is `spring-boot-starter`-style curation: it picks the version of X that the
@@ -1885,20 +1895,23 @@ the user row in one `$transaction`.
 
 - **`babel.config.js` is required for Jest, not for Metro.** Metro applies
   `babel-preset-expo` on its own, so `expo start` works without it, and the
-  SDK 54 template ships no such file. Jest has no such default, and dies on
+  Expo template ships no such file. Jest has no such default, and dies on
   the Flow annotations in `react-native/jest/setup.js` with a confusing
   `SyntaxError: Unexpected token, expected ","`. `babel-preset-expo` also has
   to be an explicit devDependency.
 - **`jest-expo` not `jest-expo/ios` runs every suite once per platform**,
   including web. There is no web target here, so the preset is pinned to iOS.
+  (`platforms` in app.json is now explicitly `["ios", "android"]` for the same
+  reason.)
 - **npm installs optional peer dependencies.** `expo-router` lists `react-dom`
-  as optional; removing it from the template let npm float to `react-dom@19.3`,
-  which demands a newer `react` than SDK 54 pins, and the install failed with
-  `ERESOLVE`. Pinned to `19.1.0` to match.
+  as optional; removing it from the template let npm float to the newest, which
+  demanded a newer `react` than the SDK pins, and the install failed with
+  `ERESOLVE`. It is pinned to the SDK's own react version instead (`19.3.0` on
+  SDK 58).
 - **`npx expo export` is the cheapest "does it actually run" check on CI.** It
   catches what `tsc` cannot: a module Metro resolves differently, a missing
   asset, an uninstalled plugin. It is in `mobile-ci.yml` alongside
-  `expo-doctor`, which is the actual guard on the SDK 54 pin.
+  `expo-doctor`, which is the actual guard on the SDK version.
 - `npm audit` reports high-severity findings in the Expo toolchain's
   transitive dependencies (`image-size`, `decode-uri-component`). They are
   build-time Metro dependencies, not code shipped in the bundle, and
@@ -1916,3 +1929,116 @@ the user row in one `$transaction`.
 - `Retry-After`: what are its two formats, and which way do you round?
 - How does file-based routing express authorisation, and how do you test a
   redirect guard without a renderer?
+- Why is "which Expo SDK should this app use" not a decision you get to make,
+  and what is the one command that answers it?
+
+---
+
+### The SDK 54 to 58 upgrade
+
+This is the part worth re-reading, because the mistake was not technical.
+
+**What went wrong.** The project was pinned to SDK 54 on the stated premise
+that the App Store's Expo Go stopped there. Expo Go on the phone was **58**, so
+the first real attempt to run the app failed instantly:
+
+```
+the installed Expo Go is for SDK 58.0.0, the project uses SDK 54
+```
+
+The premise had either always been wrong or had expired — Expo's own changelog
+for SDK 58 says Expo Go for it was "released within a few weeks" of October
+2026, which by December had happened. Either way the failure mode is the same.
+
+**The lesson.** A fact about someone else's release schedule is not a project
+decision, and it goes stale without telling you. The cheap check existed the
+whole time: `npx expo start` and read what Expo Go says. One command would have
+caught it before a line of code was written. Anything of the form "platform X
+currently supports Y" belongs behind a command that re-derives it, not in a
+document that asserts it.
+
+The *rule* that replaced it is better because it is self-checking: "the SDK
+must match the Expo Go on the phone." It names how to find the answer rather
+than recording an answer.
+
+**How the upgrade was done.** Not by editing version numbers:
+
+```powershell
+npx expo install expo@^58.0.0 --fix
+npx expo-doctor@latest
+```
+
+`--fix` resolves the whole matrix at once — expo, react, react-native, every
+`expo-*` module, `jest-expo`, `babel-preset-expo`, `eslint-config-expo`,
+TypeScript — which is exactly the thing that cannot be done by hand. Four SDKs
+were jumped, so the migration guides for 55, 56, 57 and 58 all had to be read,
+not only the newest.
+
+It did not go cleanly: the first `--fix` upgraded `dependencies`, then died on
+a stale nested module (`@expo/require-utils`) before touching
+`devDependencies`, leaving `jest-expo@54` next to `expo@58`. The fix is
+unglamorous and worth remembering — delete `node_modules` and
+`package-lock.json`, `npm install`, re-run `npx expo install --fix`.
+
+**What actually changed, and what each one teaches.**
+
+| Change | Why |
+|---|---|
+| React 19.1 → 19.3, RN 0.81 → 0.88, TS 5.9 → 6.0.3, Jest 29 → 30 | All chosen by `--fix`. The earlier note that Jest was "held at 29 to match jest-expo 54" was only ever true *of SDK 54*. |
+| `newArchEnabled` and `android.edgeToEdgeEnabled` removed from app.json | SDK 55 deleted both from the schema: the Legacy Architecture is gone, and edge-to-edge is mandatory on Android 16+. Options disappear when they stop being choices. |
+| `@react-navigation/*` dropped | SDK 56 cut expo-router's dependency on react-navigation. Nothing imported it directly, so it was three packages of dead weight — and mixing both navigation cores is unsupported. |
+| `types: ["jest", "node"]` added to tsconfig | TypeScript 6 stopped auto-including everything in `node_modules/@types`. Suddenly `describe`, `it` and `process.env` were all type errors. |
+| tsconfig `exclude` restated | A local `exclude` *replaces* the inherited one rather than extending it — so `expo/tsconfig.base`'s entries had to be written out again. Worth knowing generally about `extends`. |
+| Tab icons take their colour from `focused` | RN 0.88 widened `ColorValue` to `string \| number \| NativeColorValue \| null`, which `@expo/vector-icons` will not take. Rather than cast a union we do not want, the icons read the theme directly — the app already knows its own colours. |
+
+**The two lint errors that were real bugs.** React 19.3's hooks rules are
+errors, not warnings, and both findings were correct:
+
+1. *"Cannot access refs during render"* — `auth-context.tsx` assigned
+   `clearSessionRef.current` in the render body. With the React Compiler
+   enabled (it is, in app.json), a render can be discarded; the ref write would
+   not be. Fixed by moving it into an effect.
+2. *"Calling setState synchronously within an effect"* — `useServerWakeup`
+   reset three state variables at the top of its effect. Fixed by not having
+   state to reset: `attempt` is now the single source of truth and `checking`
+   is **derived** by comparing an outcome's attempt against the current one.
+   Shorter, and a stale result became impossible rather than unlikely.
+
+Neither was fixed by disabling a rule. Both files are better than before,
+which is the usual outcome when a linter and your instincts disagree about
+React.
+
+**The silent one, and how it was found.** SDK 56 made `expo/fetch` the global
+`fetch`. The client's timeout wrapper had two dependencies on fetch behaviour
+that no test and no type could check:
+
+- that `fetch(request, { signal })` keeps the Request's url, method, headers
+  and body while taking the signal from the init;
+- that an abort arrives as an error named `AbortError`.
+
+The first is fine — `expo/build/winter/fetch/fetch.js` reads `init.signal` and
+falls back to the Request for everything else, so the bearer header and JSON
+body survive. **The second was wrong.** Expo wraps an abort in a `FetchError`,
+a plain `Error` subclass that never sets `name`, so `name === 'AbortError'` is
+false and every timeout would have been reported to the user as "could not
+reach the server".
+
+The fix is a better design than the thing it replaced: stop *inferring*. The
+wrapper owns the `AbortController`, so it knows perfectly well whether it
+aborted the request, and now says so by throwing its own `TimeoutError`. The
+`AbortError` check stays as a second route, because an abort landing while the
+response body is read surfaces from the stream and never passes through that
+`catch` at all.
+
+**The general lesson:** this was found by *reading the dependency's source*,
+because it was the one behaviour a green test suite could not vouch for. When
+a library swap changes something that is only observable at runtime on a
+device, the choices are to read the code or to ship a guess. And when you catch
+yourself recognising a condition by the shape of an error string, look for
+whoever actually knows the answer and have them say it instead.
+
+**Verification after the upgrade:** typecheck clean, lint clean, 45/45 tests,
+`expo export --platform ios` bundles, `expo-doctor` 20/20. None of which proves
+it runs on the phone — that is the next step, and the whole reason the upgrade
+happened.
+

@@ -1,6 +1,6 @@
 import createClient, { type Middleware } from 'openapi-fetch';
 import { API_BASE_URL, REQUEST_TIMEOUT_MS } from './config';
-import { ApiError } from './errors';
+import { ApiError, TimeoutError } from './errors';
 import type { paths } from './schema';
 
 /**
@@ -53,16 +53,35 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
 }
 
 /**
- * React Native's fetch has no timeout: a request to an IP that silently drops
- * packets - a laptop that went to sleep, say - hangs forever. AbortController
- * is used directly rather than `AbortSignal.timeout` because the former is
- * supported on every React Native version this app targets.
+ * fetch has no timeout of its own: a request to an IP that silently drops
+ * packets - a laptop that went to sleep, say - hangs until the OS gives up,
+ * which is far longer than anyone will wait staring at a spinner.
+ *
+ * Two details are deliberate.
+ *
+ * `fetch(request, { signal })` re-uses the Request openapi-fetch built and
+ * attaches only the signal. Since SDK 56 this is Expo's fetch rather than
+ * React Native's, and its implementation reads `init.signal` while taking the
+ * url, method, headers and body from the Request when the init does not
+ * provide them - so the bearer header and the JSON body survive. Checked
+ * against `expo/build/winter/fetch/fetch.js`, not assumed.
+ *
+ * The `timedOut` flag is why `TimeoutError` exists: having aborted the request
+ * ourselves, we know it was a timeout, instead of trying to recognise one from
+ * an error whose shape depends on the fetch implementation.
  */
 const fetchWithTimeout: typeof fetch = async (input, init) => {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+
   try {
     return await fetch(input, { ...init, signal: controller.signal });
+  } catch (thrown) {
+    throw timedOut ? new TimeoutError() : thrown;
   } finally {
     clearTimeout(timer);
   }

@@ -79,9 +79,17 @@ export function AuthProvider({
    * The 401 middleware fires from outside React, possibly during a render, so
    * it goes through a ref. Without it, the handler registered on mount would
    * close over a stale `clearSession`.
+   *
+   * The write is in an effect, not in the render body: React 19's `refs` rule
+   * forbids touching `.current` during render, and with the React Compiler
+   * enabled a render-phase write is genuinely unsafe - a render can be thrown
+   * away, and the ref mutation would not be. `useRef(clearSession)` seeds it,
+   * so it is never null even before the first effect runs.
    */
   const clearSessionRef = useRef(clearSession);
-  clearSessionRef.current = clearSession;
+  useEffect(() => {
+    clearSessionRef.current = clearSession;
+  }, [clearSession]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
