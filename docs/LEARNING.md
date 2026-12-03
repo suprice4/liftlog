@@ -2920,6 +2920,25 @@ reordering would quietly break.
 at all - and the cheapest way not to rely on it is to not fire the request
 until the server is up.
 
+### And the offline case, which is a third thing again
+
+The gate had two failure messages for three situations. In Airplane mode
+`fetch` rejects in milliseconds, so the launch never reaches the "waking up"
+panel - it goes straight to "Could not reach the server. Check your connection
+and try again." That is true, and it is the wrong thing to say: the phone
+already knows there is no network, so making the user investigate is a small
+failure of nerve.
+
+The gate now reads `useIsOnline()` - which reads `onlineManager`, the same
+source as the offline badge and the paused mutation queue, so the gate cannot
+contradict the rest of the app - and says "You are offline" with Retry. Three
+causes, three messages: offline, slow, unreachable.
+
+This matters most for the sideloaded build, where there is no laptop, no dev
+server and no Metro log to read. A cold launch on a plane has to explain
+itself on screen or not at all, which is why it is a "Done when" item rather
+than a nicety.
+
 ### Questions I should be able to answer
 
 - *Two hooks, two shapes, one key. What breaks, and when?*

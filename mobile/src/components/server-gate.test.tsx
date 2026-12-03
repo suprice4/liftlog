@@ -1,4 +1,11 @@
-import { render, screen, waitFor } from '@testing-library/react-native';
+import { onlineManager } from '@tanstack/react-query';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react-native';
 import { Text } from 'react-native';
 import { ServerGate } from './server-gate';
 
@@ -25,7 +32,12 @@ jest.mock('@/splash', () => ({ hideSplashOnce: jest.fn() }));
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { pingHealth } = require('@/api/health') as { pingHealth: jest.Mock };
 
-beforeEach(() => pingHealth.mockReset());
+beforeEach(() => {
+  pingHealth.mockReset();
+  onlineManager.setOnline(true);
+});
+
+afterEach(() => onlineManager.setOnline(true));
 
 describe('ServerGate', () => {
   it('mounts no children until the server has answered', async () => {
@@ -59,5 +71,36 @@ describe('ServerGate', () => {
 
     await waitFor(() => expect(screen.getByText('Try again')).toBeTruthy());
     expect(screen.queryByText('protected')).toBeNull();
+  });
+
+  /**
+   * The Airplane-mode launch, which is a "Done when" item for the sideloaded
+   * build: no laptop attached, no dev server, no network. `fetch` rejects in
+   * milliseconds, so this never reaches the "waking up" panel - and the
+   * message has to name the actual cause rather than "could not reach the
+   * server", because the phone already knows there is no network.
+   */
+  it('names the cause when the device is offline, and recovers on retry', async () => {
+    await act(async () => onlineManager.setOnline(false));
+    pingHealth.mockRejectedValueOnce(new Error('network request failed'));
+
+    await render(
+      <ServerGate>
+        <Text>protected</Text>
+      </ServerGate>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByText('You are offline')).toBeTruthy(),
+    );
+    expect(screen.queryByText('Waking up the server…')).toBeNull();
+    expect(screen.queryByText('protected')).toBeNull();
+
+    // Airplane mode off, then Retry.
+    await act(async () => onlineManager.setOnline(true));
+    pingHealth.mockResolvedValueOnce(undefined);
+    await fireEvent.press(screen.getByText('Try again'));
+
+    await waitFor(() => expect(screen.getByText('protected')).toBeTruthy());
   });
 });
