@@ -2786,3 +2786,148 @@ rather than needing one of its own.
 - *When is a skeleton better than a spinner, and when is it worse?*
 - *Your test suite passes in four seconds but the command takes five minutes.
   What is happening?*
+
+## Task 9d.2 - One cache, one key, one shape
+
+The History tab crashed on the phone the moment it was opened:
+
+```
+TypeError: Cannot read property 'length' of undefined
+  getNextPageParam (@tanstack/query-core/infiniteQueryBehavior)
+  new InfiniteQueryObserver -> useInfiniteQuery -> useSessionHistory
+  -> HistoryScreen
+```
+
+Not in an event handler, not after a fetch: inside the observer's
+**constructor**, before the screen had rendered once. That location is the
+whole clue. An observer is built from whatever is already in the cache, so
+something had put data of the wrong shape under the History tab's key before
+History ever mounted.
+
+### The query cache is one global store keyed by a value
+
+TanStack Query keeps a single cache for the app, keyed by the array you pass.
+Not by the hook, not by the screen - by the *value* of the key. Two hooks that
+spell the same array are the same cache entry whether or not that was the
+intention.
+
+Two hooks spelled it the same way:
+
+| Hook | Shape stored | Key (before) |
+|---|---|---|
+| `useRecentSessions` (Workout tab, to suggest the next split day) | `SessionSummary[]` | `['sessions','history']` |
+| `useSessionHistory` (History tab) | `{ pages, pageParams }` | `['sessions','history']` |
+
+An infinite query does not store the page; it stores a *list* of pages plus
+the parameter each was fetched with. `getNextPageParam` reads
+`data.pages.length` with no guard, because within an infinite query that field
+cannot be missing. Feed it an array and `.pages` is `undefined`.
+
+The Workout tab is the first tab, so it always ran first. The crash was
+therefore 100% reproducible on the device and invisible everywhere else.
+
+### Why every existing test passed
+
+`src/test-utils.tsx` builds a **fresh `QueryClient` per test** - deliberately,
+so one test's data cannot leak into the next. That isolation is also exactly
+what hides a key collision: a test only ever sees the key it wrote itself. The
+device has one client for the life of the process and mounts screens in tab
+order.
+
+So the regression test had to do the one thing the other screen tests refuse
+to do - share a client across two renders, in tab order:
+
+```tsx
+const queryClient = createTestQueryClient();
+await renderWithProviders(<RecentProbe />, { queryClient });   // Workout tab
+await waitFor(() => expect(screen.getByText('recent:1')).toBeTruthy());
+await renderWithProviders(<HistoryScreen />, { queryClient }); // crashed here
+```
+
+**General lesson:** per-test isolation is right, but it means cross-screen
+cache interactions are untested by construction. Any bug whose cause is "two
+screens share a cache" needs a test that shares the cache.
+
+### Prefix matching: safe to invalidate, unsafe to write
+
+Array keys are hierarchical, and TanStack Query matches *partially*:
+`['exercises']` matches `['exercises','list']` and
+`['exercises','detail',id]`, because the short key is a prefix of the long
+ones. That is the feature behind "refetch everything about exercises" in one
+line.
+
+The distinction that matters:
+
+- **Invalidating** across shapes is safe. Invalidation marks a query stale and
+  refetches it through *its own* `queryFn`, so an infinite query repages
+  itself correctly. `invalidateQueries({ queryKey: ['exercises'] })` hitting
+  an infinite exercise history is fine.
+- **Writing** across shapes is the bug. `setQueryData` / `setQueriesData` put
+  a value in a key with no idea what shape that key expects. The audit found
+  no prefix write in this app - every `setQueryData` uses a fully specific key
+  with a matching value - so the collision came from the simpler failure: two
+  hooks with literally the same key.
+
+### The fix: namespaces per shape, not a `?.` guard
+
+`data?.pages ?? []` would have hidden the crash and left the Workout tab and
+the History tab fighting over one cache entry, each clobbering the other's
+data on every refetch. The root cause is the shared key.
+
+Keys moved out of `query-client.ts` into their own `src/api/query-keys.ts`,
+with the rule stated in the file: **one key, one shape**. The two paginated
+reads got a namespace of their own, and the plain one got its own name:
+
+```ts
+sessionRecent:   () => ['sessions', 'recent'] as const,              // array
+sessionHistory:  () => ['sessions', 'infinite', 'history'] as const, // pages
+exerciseHistory: (id) => ['exercises', 'infinite', 'history', id] as const,
+```
+
+The cost of splitting a key is that an invalidation now has to name both, so
+finishing a session, deleting one and editing a past one all invalidate
+`sessionHistory()` *and* `sessionRecent()`. That is a line of code; a shape
+collision is a crash.
+
+And because a convention nobody checks is a convention that lapses, there is a
+structural test: no plain storage key may equal or prefix an infinite key.
+Prefix roots (`['exercises']`, `['sessions']`) are excluded by name - they are
+invalidation handles, never written to.
+
+### The cold-start half of the same report
+
+The device log also showed the launch `/auth/me` dying as "Fetch request has
+been canceled", and a later call raising `TimeoutError`, while Render was
+waking. The gate itself was fine: it pings `/health` with a 90s timeout, shows
+"Waking up the server…" after 1.5s, and offers Retry on failure.
+
+The composition was wrong. In `app/_layout.tsx`, `AuthProvider` sat **above**
+`ServerGate`, and the provider asks `/auth/me` the moment it mounts - so the
+token check raced the wake-up ping. The API client's timeout is 30s and a
+free-tier wake is about 60s, so the check lost. Its catch branch cannot tell
+"server unreachable" from "token rejected", and lands on the login screen
+(keeping the token) - which is the right call for a request that genuinely
+failed, and the wrong outcome for one that should never have been sent.
+
+Moving the gate above the provider means the token check only ever runs
+against a server that has already answered. The property that makes it work -
+the gate mounts *none* of its children until `/health` resolves - is now
+pinned by `server-gate.test.tsx`, because that is what a future provider
+reordering would quietly break.
+
+**Lesson:** a timeout is not an error type. "I could not reach the server" and
+"the server said no" have to be distinguished at the source, or not relied on
+at all - and the cheapest way not to rely on it is to not fire the request
+until the server is up.
+
+### Questions I should be able to answer
+
+- *Two hooks, two shapes, one key. What breaks, and when?*
+- *Why is a prefix `invalidateQueries` safe across shapes while a prefix
+  `setQueryData` is not?*
+- *Your screen tests all pass and the app crashes on the first tab switch.
+  What is different about the device?*
+- *Why is `data?.pages ?? []` the wrong fix here?*
+- *What does the auth provider do differently depending on whether a failed
+  `/auth/me` was a 401 or a timeout, and why does that difference matter at
+  launch?*
