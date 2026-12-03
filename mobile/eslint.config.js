@@ -14,6 +14,21 @@ module.exports = defineConfig([
     ignores: ['dist/*', '.expo/*', 'src/api/schema.ts'],
   },
   {
+    // The build scripts are Node, not React Native: they run under `node`
+    // before anything is bundled, so they legitimately use `Buffer`,
+    // `process` and `console`. The Expo config assumes a Metro runtime, where
+    // those are not globals.
+    files: ['scripts/**/*.mjs'],
+    languageOptions: {
+      globals: {
+        Buffer: 'readonly',
+        process: 'readonly',
+        console: 'readonly',
+        __dirname: 'readonly',
+      },
+    },
+  },
+  {
     files: ['**/*.{ts,tsx}'],
     rules: {
       // Catches an unused import left behind by an edit, but allows the
