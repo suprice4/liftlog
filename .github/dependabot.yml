@@ -61,48 +61,56 @@ updates:
       prefix: chore
       include: scope
     ignore:
-      # The SDK itself, and everything versioned in lockstep with it.
+      # --- Pinned by Expo SDK 58: ignored at EVERY update type ---------------
+      #
+      # Not just majors and minors. A *patch* is what broke PR #6: Dependabot
+      # bumped react 19.3.0 -> 19.3.1 and reanimated 4.7.1 -> 4.7.2, and
+      # expo-doctor's "packages match versions required by installed Expo SDK"
+      # check compares the installed version against the SDK's own pin, which
+      # is exact for these. A patch nobody at Expo has shipped the SDK against
+      # is as unmergeable as a major.
+      #
+      # The list below is derived from `expo/bundledNativeModules.json` in the
+      # installed SDK, intersected with mobile/package.json - not guessed.
+      # Regenerate after an SDK upgrade with:
+      #
+      #   node -e "const b=require('expo/bundledNativeModules.json'),p=require('./package.json');
+      #     for (const n of Object.keys({...p.dependencies,...p.devDependencies}).sort())
+      #       if (b[n]) console.log(n)"
+      #
+      # Everything here moves only via `npx expo install expo@^NN --fix`.
       - dependency-name: expo
-        update-types:
-          ['version-update:semver-major', 'version-update:semver-minor']
       - dependency-name: expo-*
-        update-types:
-          ['version-update:semver-major', 'version-update:semver-minor']
       - dependency-name: '@expo/*'
-        update-types: ['version-update:semver-major']
-      - dependency-name: jest-expo
-        update-types:
-          ['version-update:semver-major', 'version-update:semver-minor']
       - dependency-name: babel-preset-expo
-        update-types:
-          ['version-update:semver-major', 'version-update:semver-minor']
-      # React Native uses 0.x, so its "minor" is its real major.
-      - dependency-name: react-native
-        update-types:
-          ['version-update:semver-major', 'version-update:semver-minor']
-      - dependency-name: react-native-*
-        update-types:
-          ['version-update:semver-major', 'version-update:semver-minor']
-      - dependency-name: react
-        update-types:
-          ['version-update:semver-major', 'version-update:semver-minor']
-      - dependency-name: react-dom
-        update-types:
-          ['version-update:semver-major', 'version-update:semver-minor']
-      # Held at 30 to match jest-expo 58, which is versioned with the SDK.
-      - dependency-name: jest
-        update-types: ['version-update:semver-major']
-      - dependency-name: '@types/jest'
-        update-types: ['version-update:semver-major']
-      # eslint-config-expo is also versioned with the SDK (58.x).
+      - dependency-name: jest-expo
       - dependency-name: eslint-config-expo
-        update-types:
-          ['version-update:semver-major', 'version-update:semver-minor']
-      # TypeScript is chosen by `expo install --fix` (6.0.3 on SDK 58), and
-      # @types/react has to match the React the SDK pins.
+      - dependency-name: react
+      - dependency-name: react-dom
+      - dependency-name: react-native
+      - dependency-name: react-native-*
+      - dependency-name: '@react-native-async-storage/async-storage'
+      - dependency-name: '@react-native-community/netinfo'
+
+      # --- Not in the SDK matrix, but still the SDK's choice -----------------
+      #
+      # expo-doctor does not check these, so a patch is allowed through; the
+      # major and minor are the SDK's call. TypeScript is whatever
+      # `expo install --fix` picks (6.0.3 on SDK 58), @types/react has to match
+      # the React the SDK pins, and jest is held at 30 to match jest-expo 58.
       - dependency-name: typescript
         update-types:
           ['version-update:semver-major', 'version-update:semver-minor']
       - dependency-name: '@types/react'
         update-types:
           ['version-update:semver-major', 'version-update:semver-minor']
+      - dependency-name: jest
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@types/jest'
+        update-types: ['version-update:semver-major']
+
+      # Deliberately NOT ignored, and must stay that way: @tanstack/*,
+      # openapi-fetch, openapi-typescript, @testing-library/*, eslint,
+      # prettier. None is part of the SDK matrix, and none of the wildcards
+      # above can reach them - `react-native-*` does not match
+      # `@testing-library/react-native`, which is a scoped name.

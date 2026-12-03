@@ -2931,3 +2931,89 @@ until the server is up.
 - *What does the auth provider do differently depending on whether a failed
   `/auth/me` was a 401 or a timeout, and why does that difference matter at
   launch?*
+
+## Task 9d.1 - Why Expo pins versions, and where that belongs
+
+Dependabot opened PR #6 with four bumps that all look like the safest kind:
+
+```
+react                     19.3.0 -> 19.3.1
+react-dom                 19.3.0 -> 19.3.1
+react-native-reanimated    4.7.1 -> 4.7.2
+react-native-worklets     0.13.0 -> 0.13.1
+```
+
+Mobile CI failed at expo-doctor: *Check that packages match versions required
+by installed Expo SDK*.
+
+### An SDK version is not a package version
+
+`expo@58` is not a library that happens to depend on React. It is a tested
+*combination* - a particular React, a particular React Native, a particular
+Reanimated, and about twenty `expo-*` modules - and the native code inside
+Expo Go on the phone was built against exactly that combination. The list
+lives in the installed SDK at `expo/bundledNativeModules.json`, and
+`npx expo install` is the thing that knows how to read it.
+
+So the question "is this a patch?" is the wrong question. The right one is
+"has Expo shipped SDK 58 against this version?". For the exact pins -
+`react: 19.3.0`, `react-native-reanimated: 4.7.1` - the answer for a patch
+bump is no, and expo-doctor says so. A version Expo has not tested is not
+safer for being one digit away.
+
+The old ignore list reflected the wrong model. It ignored majors and minors
+and let patches through, on the reasonable-sounding grounds that "patches
+within the SDK matrix are the SDK's own bug fixes". They are not: the SDK's
+own bug fixes arrive as a new `expo` patch that moves the whole matrix
+together, which `expo install --fix` then applies. A patch that arrives on one
+package alone is by definition off the matrix.
+
+### Deriving the list instead of guessing it
+
+The 26 packages were produced, not recalled:
+
+```
+node -e "const b=require('expo/bundledNativeModules.json'),p=require('./package.json');
+  for (const n of Object.keys({...p.dependencies,...p.devDependencies}).sort())
+    if (b[n]) console.log(n)"
+```
+
+plus `expo` and `babel-preset-expo`, which are not in that file but are the
+SDK. The one-liner is in a comment in `dependabot.yml`, because the matrix
+changes with every SDK and a hand-maintained list silently rots.
+
+Then the list was checked **both ways** with a throwaway script: no pinned
+package is left uncovered by a pattern, and no unpinned package is caught by
+one. The second direction is the one that matters for the project's health -
+`@tanstack/react-query`, `openapi-fetch`, `openapi-typescript` and
+`@testing-library/react-native` are ordinary libraries and should keep getting
+weekly PRs. Worth noticing that `react-native-*` does **not** match
+`@testing-library/react-native`: a scoped name starts with `@`, so the pattern
+cannot reach it.
+
+### Why not just silence the check?
+
+`package.json` has an `expo.install.exclude` field that tells
+`expo install --check` and expo-doctor to stop complaining about a package.
+That would have made CI green on PR #6 in one line.
+
+It is the wrong line. Those two checks are the only automated knowledge in the
+repo of what the phone can actually run - the Task 9a notes already record
+that expo-doctor is the *only* check that catches a sibling package drifting
+off the matrix. Excluding a package to make a bad PR mergeable disables the
+alarm instead of the cause, and it stays disabled for every future drift of
+that package, including the ones that would brick Expo Go on the test phone.
+
+The honest place for the fix is upstream of the PR: Dependabot should not open
+it. The rule becomes a statement about who owns these versions - Expo does -
+rather than an exception carved into the thing that enforces it.
+
+### Questions I should be able to answer
+
+- *Why can a patch bump break an Expo app when a patch is supposed to be
+  compatible?*
+- *Where does Expo record which versions an SDK was tested against?*
+- *Dependabot config vs. `expo.install.exclude`: both make CI green. What is
+  the difference a month later?*
+- *Which of your dependencies are not Expo's to choose, and how would you
+  prove the ignore list does not catch them?*
