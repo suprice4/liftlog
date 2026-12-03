@@ -20,8 +20,10 @@ import { colors } from '@/theme';
  * renders inside - the Next.js `app/layout.tsx` equivalent - so it is where
  * app-wide providers go.
  *
- * Order matters: the query client has to be above the auth provider, because
- * signing out clears the query cache.
+ * Order matters twice over: the query client has to be above the auth
+ * provider, because signing out clears the query cache; and the server gate
+ * has to be above it too, because the auth provider's launch-time
+ * `/auth/me` would otherwise race Render's cold start (Task 9d.2).
  */
 export default function RootLayout(): React.ReactElement {
   // Tells TanStack Query when the app is in the foreground, so a query that
@@ -38,16 +40,23 @@ export default function RootLayout(): React.ReactElement {
     <SafeAreaProvider>
       <StatusBar style="light" />
       <QueryClientProvider client={queryClient}>
-        <AuthProvider>
-          {/* Unit and rest-timer preferences. Below the query client because
-              nothing it holds is server state, above the navigator because
-              every screen reads the unit. */}
-          <SettingsProvider>
-            <ServerGate>
+        {/* Above AuthProvider, deliberately. The provider asks `/auth/me`
+            the moment it mounts, and on a cold start that request races the
+            wake-up ping against an instance that needs ~60s to boot - so it
+            hit the client's 30s timeout, and the catch there (correctly) does
+            not distinguish "unreachable" from "bad token": it lands on the
+            login screen. Gating the mount means the token check only ever
+            runs against a server that has already answered. */}
+        <ServerGate>
+          <AuthProvider>
+            {/* Unit and rest-timer preferences. Below the query client because
+                nothing it holds is server state, above the navigator because
+                every screen reads the unit. */}
+            <SettingsProvider>
               <RootNavigator />
-            </ServerGate>
-          </SettingsProvider>
-        </AuthProvider>
+            </SettingsProvider>
+          </AuthProvider>
+        </ServerGate>
       </QueryClientProvider>
     </SafeAreaProvider>
   );
