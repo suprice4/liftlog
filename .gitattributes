@@ -1,0 +1,17 @@
+# Line endings, decided once for both halves of the repo.
+#
+# Prettier formats with LF (its default) and `prettier --check` is part of
+# `npm run lint` in backend/ and mobile/. On Windows, git's autocrlf converts
+# files to CRLF *in the working tree* on checkout, so every file would then
+# fail that check - lint failing on a fresh clone, on the maintainer's own
+# machine, for a reason that has nothing to do with the code.
+#
+# `eol=lf` keeps the working tree as LF on every platform, which is what the
+# formatter, the Expo bundler and the Linux CI runner all expect anyway.
+* text=auto eol=lf
+
+# Binary: never touch these.
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
