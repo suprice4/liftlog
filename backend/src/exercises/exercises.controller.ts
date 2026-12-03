@@ -27,6 +27,8 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { CurrentUserData } from '../auth/types/jwt-payload';
 import { ErrorResponseDto } from '../common/dto/error-response.dto';
 import { CreateExerciseDto } from './dto/create-exercise.dto';
+import { ExerciseHistoryPageDto } from './dto/exercise-history-response.dto';
+import { ListExerciseHistoryQueryDto } from './dto/list-exercise-history-query.dto';
 import { ExerciseResponseDto } from './dto/exercise-response.dto';
 import { ListExercisesQueryDto } from './dto/list-exercises-query.dto';
 import { UpdateExerciseDto } from './dto/update-exercise.dto';
@@ -35,6 +37,7 @@ import {
   LastPerformanceItemDto,
   LastPerformancePageDto,
 } from './dto/last-performance-response.dto';
+import { ExerciseHistoryService } from './exercise-history.service';
 import { ExercisesService } from './exercises.service';
 import { LastPerformanceService } from './last-performance.service';
 
@@ -55,6 +58,7 @@ export class ExercisesController {
   constructor(
     private readonly exercises: ExercisesService,
     private readonly lastPerformance: LastPerformanceService,
+    private readonly history: ExerciseHistoryService,
   ) {}
 
   @Get()
@@ -115,6 +119,26 @@ export class ExercisesController {
     // findMany returns exactly one entry per requested id, so this is always
     // present; the assertion is the compiler's, not a runtime check.
     return page.items[0];
+  }
+
+  @Get(':id/history')
+  @ApiOperation({
+    summary: 'Every session in which the user performed this exercise.',
+    description:
+      'Newest first, cursor-paginated on the same `(startedAt, id)` key as `GET /sessions`.\n\nSame definition as "last time": **finished** sessions containing at least one non-warm-up set of this exercise. A session where the user only warmed up on the lift is not a performance of it, and an active session is not history yet - so the first row here is always the session `last-performance` reports.\n\nEach entry carries only the sets of this exercise (warm-ups included and flagged), its top working set, its working-set count and its volume, which is what the Phase 2 progress charts will plot. A lift with no history is an empty page, not a 404.',
+  })
+  @ApiOkResponse({ type: ExerciseHistoryPageDto })
+  @ApiNotFoundResponse({
+    description:
+      'No such exercise, or it belongs to another user - the same 404 either way. Archived exercises are **not** a 404 here: their history still exists.',
+    type: ErrorResponseDto,
+  })
+  listHistory(
+    @CurrentUser() user: CurrentUserData,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: ListExerciseHistoryQueryDto,
+  ): Promise<ExerciseHistoryPageDto> {
+    return this.history.findMany(user.id, id, query);
   }
 
   @Get(':id')
