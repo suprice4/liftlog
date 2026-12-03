@@ -3,13 +3,21 @@ import { Tabs } from 'expo-router';
 import { colors, MIN_TOUCH_SIZE, typography } from '@/theme';
 
 /**
- * The signed-in shell.
+ * The signed-in shell: four tabs, in the order a session happens in.
  *
- * Two tabs for now - Home and Settings. Tasks 9b to 9d add Splits, the active
- * workout and History here. A file in this folder becomes a tab by being
- * listed below; since SDK 58, only the screens declared here are shown at all,
- * so a route that should stay out of the bar needs an explicit entry with
- * `href: null`.
+ * Workout first because that is what the app is opened for, Splits second
+ * because that is what a workout starts from, History third, Settings last.
+ * Workout is still a placeholder (Task 9c) and so is History (9d).
+ *
+ * `splits` is a folder with its own `_layout.tsx`, so that tab holds a whole
+ * navigation stack - list, detail, templates, picker - while the tab bar stays
+ * put. In web-React terms the Tabs navigator is the outer `<Routes>` and each
+ * tab can own a nested one; unlike the web, each tab keeps its own history, so
+ * switching away from a split and back returns to that split rather than to
+ * the list.
+ *
+ * Since SDK 58 only the screens declared here appear in the bar at all, so a
+ * route that should stay out of it needs an explicit entry with `href: null`.
  *
  * The icons take their colour from `focused` and the theme rather than from
  * the `color` argument. React Native 0.88 widened `ColorValue` to
@@ -39,10 +47,36 @@ export default function AppLayout(): React.ReactElement {
       <Tabs.Screen
         name="index"
         options={{
-          title: 'Home',
+          title: 'Workout',
           tabBarIcon: ({ focused, size }) => (
             <Ionicons
               name="barbell-outline"
+              color={focused ? colors.accent : colors.textFaint}
+              size={size}
+            />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="splits"
+        options={{
+          title: 'Splits',
+          tabBarIcon: ({ focused, size }) => (
+            <Ionicons
+              name="calendar-outline"
+              color={focused ? colors.accent : colors.textFaint}
+              size={size}
+            />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="history"
+        options={{
+          title: 'History',
+          tabBarIcon: ({ focused, size }) => (
+            <Ionicons
+              name="time-outline"
               color={focused ? colors.accent : colors.textFaint}
               size={size}
             />
