@@ -66,14 +66,39 @@ afterEach(() => {
 export async function renderWithProviders(
   ui: React.ReactElement,
   { queryClient = createTestQueryClient() }: { queryClient?: QueryClient } = {},
-): Promise<RenderResult & { queryClient: QueryClient }> {
-  const result = await render(
+): Promise<
+  RenderResult & {
+    queryClient: QueryClient;
+    rerenderWithProviders: (next: React.ReactElement) => Promise<void>;
+  }
+> {
+  const wrap = (child: React.ReactElement): React.ReactElement => (
     <SafeAreaProvider initialMetrics={IPHONE_X_METRICS}>
       <QueryClientProvider client={queryClient}>
-        <SettingsProvider>{ui}</SettingsProvider>
+        <SettingsProvider>{child}</SettingsProvider>
       </QueryClientProvider>
-    </SafeAreaProvider>,
+    </SafeAreaProvider>
   );
 
-  return { ...result, queryClient };
+  const result = await render(wrap(ui));
+
+  /**
+   * Swap the screen out while leaving the providers mounted - which is what
+   * navigating away actually does on a phone.
+   *
+   * `result.unmount()` is not the same thing and gets a test quietly wrong:
+   * it tears down the `QueryClientProvider` too, and `QueryClient.unmount()`
+   * unsubscribes from `onlineManager`, so nothing can resume a paused
+   * mutation afterwards. A test built that way "proves" that queued writes
+   * are lost on navigation, when all it has done is switch off the thing that
+   * would have replayed them. React reconciles the identical provider
+   * elements here, so only the child is unmounted.
+   */
+  const rerenderWithProviders = async (
+    next: React.ReactElement,
+  ): Promise<void> => {
+    await result.rerender(wrap(next));
+  };
+
+  return { ...result, queryClient, rerenderWithProviders };
 }
