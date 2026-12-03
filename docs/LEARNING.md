@@ -3036,3 +3036,135 @@ rather than an exception carved into the thing that enforces it.
   the difference a month later?*
 - *Which of your dependencies are not Expo's to choose, and how would you
   prove the ignore list does not catch them?*
+
+## Task 9e - A real app, built without a Mac
+
+Until now the app only existed inside Expo Go. Expo Go is a *host*: a signed
+app from the App Store containing the native side of the SDK, which downloads
+your JavaScript and runs it. That is why development needs no Mac, and also why
+it is not the real thing - the icon on the home screen is Expo's, the app
+cannot run without a Metro server unless it is published, and anything needing
+native code the host does not already contain is unreachable.
+
+A standalone build inverts that: the native side is compiled from your own
+project, your JS is compiled to bytecode and embedded, and the result is an app
+that launches on a plane.
+
+### Signing is the part that needs Apple, and it is separable
+
+An `.ipa` has to be signed to install on a phone. Signing needs an Apple
+certificate and a provisioning profile that names the device, and both are tied
+to an Apple ID. There is no Mac here, and the runner must not hold anyone's
+Apple credentials.
+
+The useful insight is that **signing is a separate step from building**.
+Sideloadly, on the Windows laptop, signs the app at install time with a free
+Apple ID. So the cloud's job is only the payload: a Release build with code
+signing switched off.
+
+```
+CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+```
+
+Three switches rather than one, because `xcodebuild` honours them at different
+stages and the project's own settings will otherwise put an identity back.
+
+And the `.ipa` format turns out to be nothing: a zip containing a top-level
+`Payload/` folder with the `.app` inside it. The "packaging" step is `mkdir`,
+`cp -R`, `zip`.
+
+### Continuous Native Generation: why `/ios` is not in the repository
+
+`npx expo prebuild` *generates* `ios/` from `app.json` - the Xcode project, the
+Podfile, the Info.plist, the asset catalogue. The alternative, committing the
+generated folder, is the default for a bare React Native app, and Expo calls
+not doing it Continuous Native Generation.
+
+Keeping it out of git costs a few minutes of CI per build and buys three
+things:
+
+- **One source of truth.** The bundle id, the version, the splash colour and
+  the plugin list live in `app.json`. With `/ios` committed there are two
+  copies of each, and they drift - usually discovered when the app ships with
+  the old icon.
+- **No merge conflicts in generated XML.** `project.pbxproj` is machine-written
+  and conflicts horribly.
+- **SDK upgrades become possible.** `expo install expo@^NN --fix` changes what
+  prebuild would emit. With a committed `/ios`, every upgrade is a hand-merge
+  of native project files; without it, the folder is simply regenerated.
+
+The cost is real and worth naming: you cannot open Xcode and change a setting,
+because the change is erased on the next prebuild. Anything native has to be
+expressed as config or as a config plugin. For this app that is no loss - it
+has no custom native code, which is the same property that keeps it in Expo Go.
+
+### Hermes, and proving the build is standalone
+
+The embedded `main.jsbundle` is not JavaScript. Hermes - the engine React
+Native uses on iOS by default - compiles the bundle **ahead of time to
+bytecode**, so the app does not parse a megabyte of JS at launch. The file
+starts with the magic bytes `c6 1f bc 03`.
+
+That gives a cheap, decisive check, and the workflow fails the job on it. The
+failure it is really looking for is a Release build that somehow shipped the
+*development* bundle, which would begin with ASCII - an app that looks fine in
+CI and then needs a Metro server to start. "Verify it, don't assume it" is the
+same lesson as the `TRUST_PROXY_HOPS` measurement in Task 8: a wrong value here
+fails no test, only the device.
+
+Two more assertions in the same step:
+
+- **`MinimumOSVersion` must allow iOS 16.7.** SDK 58's floor is 16.4 and the
+  phone is an iPhone X on 16.7.16, its final iOS. A deployment target above
+  that compiles perfectly and installs on nothing I own.
+- **No `[liftlog:api]` strings in the bundle.** `__DEV__` is compiled to `false`
+  in Release and the minifier drops the branch, so the dev logger should
+  vanish. Task 9d checked that by hand once; it is a gate now.
+
+### The Keychain is scoped to the signing identity
+
+The login token lives in `expo-secure-store`, which is the iOS Keychain. A
+Keychain item belongs to an access group, and the default group is the app's
+bundle id prefixed by the signing team's identifier.
+
+Sideloadly re-signs with a *free* Apple ID, so the team prefix is that
+account's. The consequences fall out of that one fact:
+
+- same Apple ID, same bundle id → same access group → **the login survives app
+  restarts and every weekly re-sign**;
+- a different Apple ID, or letting Sideloadly randomise the bundle id → a
+  different access group → the old token is unreadable and the app opens at the
+  login screen.
+
+Nothing to fix: `readToken` already returns `null` on a failed read, and the
+app treats an unreadable token exactly like a missing one. It is documented in
+`docs/INSTALL-IOS.md` as a reason to keep the Apple ID and the bundle id fixed,
+which is worth more than a code change would be.
+
+### Settings -> About exists because there is no TestFlight
+
+A sideloaded app has no build list, no crash reporter and no attached laptop.
+"Which version is this, and which server is it talking to?" has exactly one
+answerable place, so the app shows version, build number, git short SHA and API
+host in small selectable text.
+
+Where each value comes from is the interesting part. The version is the
+embedded Expo config. The build number is the **workflow run number**, baked in
+as `EXPO_PUBLIC_BUILD_NUMBER` - it identifies the run that produced the
+artifact, which is what a bug report needs, where a timestamp would sort the
+same and tell you less. The git SHA has no runtime source at all: a build
+without one was built on the laptop, and the screen says "local build" rather
+than leaving a gap.
+
+### Questions I should be able to answer
+
+- *What is Expo Go actually doing, and what can a standalone build do that it
+  cannot?*
+- *Why can an app be built unsigned in the cloud and signed on a Windows
+  laptop?*
+- *What is in an `.ipa`?*
+- *Continuous Native Generation: what does committing `/ios` cost you, and what
+  does not committing it cost you?*
+- *What is in `main.jsbundle`, and how would you prove the app does not need a
+  dev server?*
+- *Why does the login survive a weekly re-sign but not a change of Apple ID?*

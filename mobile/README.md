@@ -42,6 +42,15 @@ History and correct a weight.
 
 ---
 
+## Installing it as a real app
+
+Expo Go is the development loop. To run the app standalone - no laptop, no
+Metro, JS bundle embedded - build an unsigned release `.ipa` from the **Mobile
+iOS IPA** workflow and sideload it with Sideloadly and a free Apple ID.
+`/ios` is not in the repository: it is generated in CI by `expo prebuild`.
+
+See [../docs/INSTALL-IOS.md](../docs/INSTALL-IOS.md).
+
 ## Running it on the phone (Windows, no Mac)
 
 ```powershell

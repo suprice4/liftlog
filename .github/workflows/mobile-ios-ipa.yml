@@ -1,0 +1,308 @@
+name: Mobile iOS IPA
+
+# An unsigned, release-mode .ipa, built in the cloud, for sideloading with
+# Sideloadly and a free Apple ID.
+#
+# **Why unsigned.** Signing an iOS app needs an Apple certificate and a
+# provisioning profile listing the target device. A free Apple ID can produce
+# those, but only on the machine that holds the Apple ID - and there is no Mac
+# here, only a Windows laptop and a GitHub runner that must not hold anyone's
+# Apple credentials. Sideloadly signs the app itself, on the laptop, at install
+# time. So the runner's job is to produce the *payload*: a release build with
+# the JS bundle embedded and code signing switched off entirely.
+#
+# **Why this is not EAS Build.** EAS would do all of this, and is the normal
+# answer. It is also a hosted service with a free-tier queue, and the point of
+# this task is a pipeline the project owns end to end - the same reason the
+# backend is a blueprint rather than a click in a dashboard. Everything here is
+# `expo prebuild` plus `xcodebuild`, both of which run locally on any Mac.
+#
+# **Cost.** Standard GitHub-hosted runners, macOS included, are free on public
+# repositories; only *larger* runners are billed there. `macos-26` is a
+# standard runner. The cap that does apply is 5 concurrent macOS jobs.
+on:
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: 'API base URL to bake in (blank = repo variable, then the live Render URL)'
+        required: false
+        type: string
+  push:
+    tags:
+      - 'mobile-v*'
+
+# `contents: write` is only needed to attach the .ipa to a Release on a tag.
+# The default token would be read-only otherwise; it is scoped here rather than
+# at the job, so the one privileged thing in the file is visible at the top.
+permissions:
+  contents: write
+
+concurrency:
+  group: mobile-ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned, not defaulted. The default Xcode on a runner image changes without
+  # warning - it moved to 26.6 in July 2026 - and an Xcode major that Expo SDK
+  # 58 has not been tested against is exactly the kind of failure that looks
+  # like a bug in the app. Verified present on the macos-26 image:
+  # /Applications/Xcode_26.6.app, alongside 26.5, 26.4.1, 26.3, 26.2, 26.1.1
+  # and 26.0.1. Expo lists SDK 58 as requiring Xcode 26.4+.
+  XCODE_APP: /Applications/Xcode_26.6.app
+  # SDK 58's floor is iOS 16.4. The test phone is an iPhone X on 16.7.16, its
+  # final iOS, so a deployment target above 16.7 makes the build uninstallable
+  # on the only device there is. Asserted against the built Info.plist below.
+  MAX_DEPLOYMENT_TARGET: '16.7'
+
+jobs:
+  build:
+    name: Unsigned release .ipa
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: mobile
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # Pinning Xcode is two commands: point DEVELOPER_DIR at the app bundle
+      # for this step, and `xcode-select` it for every later one. Both, because
+      # some tools read the environment variable and others ask xcode-select.
+      - name: Select Xcode
+        run: |
+          sudo xcode-select --switch "$XCODE_APP/Contents/Developer"
+          echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
+          echo "SDKs:"
+          xcodebuild -showsdks | grep -i iphoneos || true
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: mobile/.node-version
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - run: npm ci
+
+      # Everything downstream needs these three strings, so they are computed
+      # once and read from $GITHUB_ENV / $GITHUB_OUTPUT afterwards.
+      #
+      # The build number is the workflow run number: monotonic, unique, and it
+      # points straight back at the run that produced the artifact - which is
+      # what a bug report from the gym actually needs. A timestamp would sort
+      # the same and tell you less.
+      - name: Resolve version, build number and API URL
+        id: meta
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./app.json').expo.version")
+          BUNDLE_ID=$(node -p "require('./app.json').expo.ios.bundleIdentifier")
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          BUILD_NUMBER="${{ github.run_number }}"
+
+          # Precedence: the dispatch input, then the repo variable, then the
+          # live deployment. The fallback is also compiled into the app
+          # (src/api/config.ts), so a blank here is safe rather than broken.
+          API_URL="${{ inputs.api_url }}"
+          if [ -z "$API_URL" ]; then API_URL="${{ vars.EXPO_PUBLIC_API_URL }}"; fi
+          if [ -z "$API_URL" ]; then API_URL="https://liftlog-api-ddli.onrender.com"; fi
+
+          IPA_NAME="LiftLog-${VERSION}-${SHORT_SHA}.ipa"
+
+          {
+            echo "VERSION=$VERSION"
+            echo "BUNDLE_ID=$BUNDLE_ID"
+            echo "SHORT_SHA=$SHORT_SHA"
+            echo "BUILD_NUMBER=$BUILD_NUMBER"
+            echo "IPA_NAME=$IPA_NAME"
+            echo "EXPO_PUBLIC_API_URL=$API_URL"
+            echo "EXPO_PUBLIC_BUILD_NUMBER=$BUILD_NUMBER"
+            echo "EXPO_PUBLIC_GIT_SHA=$SHORT_SHA"
+          } >> "$GITHUB_ENV"
+          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
+
+          echo "::notice title=Build::$VERSION ($BUILD_NUMBER) $SHORT_SHA -> $API_URL"
+
+      # Continuous Native Generation: /ios does not exist in the repository, it
+      # is generated here from app.json. See docs/LEARNING.md - the short
+      # version is that a committed /ios folder is a merge-conflict machine and
+      # a place for app.json and the Xcode project to disagree.
+      #
+      # --clean is redundant on a fresh runner and kept anyway: it is the flag
+      # that makes the command mean the same thing on the laptop.
+      - name: expo prebuild (generate the iOS project)
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      # Pods are installed after prebuild, because the Podfile is generated by
+      # it. CocoaPods remains Expo SDK 58 / React Native 0.88's default and
+      # supported path; Swift Package Manager is opt-in there and not used.
+      #
+      # Keyed on package-lock.json, not Podfile.lock: the lock file is written
+      # *by* `pod install`, so it does not exist yet at this point. The native
+      # dependency set is derived from the node modules anyway, so the npm lock
+      # changes exactly when the Pods do.
+      - name: Cache CocoaPods
+        uses: actions/cache@v6
+        with:
+          path: |
+            mobile/ios/Pods
+            ~/Library/Caches/CocoaPods
+          key: pods-${{ runner.os }}-${{ hashFiles('mobile/package-lock.json') }}
+          restore-keys: |
+            pods-${{ runner.os }}-
+
+      - name: pod install
+        working-directory: mobile/ios
+        run: pod install
+
+      # The build number goes into the Info.plist directly rather than through
+      # app.json, so that app.json stays the one hand-edited source of the
+      # *version* and CI owns only the build counter. PlistBuddy, not sed: this
+      # is a plist, and the file may be binary.
+      - name: Stamp the build number
+        working-directory: mobile/ios
+        run: |
+          set -euo pipefail
+          PLIST=$(ls -d */Info.plist | head -n 1)
+          echo "Info.plist: $PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST"
+
+      # The unsigned release build.
+      #
+      # Three signing switches, not one, because xcodebuild honours them at
+      # different stages: CODE_SIGNING_ALLOWED=NO skips signing, and the other
+      # two stop the project's own settings from putting an identity back. No
+      # provisioning profile is read, so nothing here needs an Apple account.
+      #
+      # `-destination generic/platform=iOS` with `-sdk iphoneos` builds for a
+      # real device rather than the simulator. ONLY_ACTIVE_ARCH=NO because the
+      # runner is Apple Silicon and the phone is arm64 either way, but "active
+      # arch" on a cross build is not a thing worth relying on.
+      #
+      # The Release configuration is also what runs the "Bundle React Native
+      # code and images" phase, which is what embeds the Hermes bundle. That is
+      # verified below rather than assumed.
+      - name: xcodebuild (Release, unsigned)
+        run: |
+          set -euo pipefail
+          WORKSPACE=$(ls -d ios/*.xcworkspace | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "Workspace: $WORKSPACE  Scheme: $SCHEME"
+          echo "SCHEME=$SCHEME" >> "$GITHUB_ENV"
+
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build
+
+      # An .ipa is a zip with one convention: the .app goes in a top-level
+      # folder called Payload. That is the whole format. Sideloadly unpacks
+      # this, signs the .app inside it, and repacks it.
+      - name: Package the .ipa
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/${SCHEME}.app"
+          test -d "$APP_PATH" || { echo "::error::No .app at $APP_PATH"; ls -R build/Build/Products || true; exit 1; }
+
+          rm -rf payload-staging
+          mkdir -p payload-staging/Payload
+          cp -R "$APP_PATH" payload-staging/Payload/
+          (cd payload-staging && zip -qry "../$IPA_NAME" Payload)
+          rm -rf payload-staging
+
+          SIZE=$(du -h "$IPA_NAME" | cut -f1)
+          echo "APP_PATH=$APP_PATH" >> "$GITHUB_ENV"
+          echo "::notice title=IPA::$IPA_NAME ($SIZE)"
+
+      # Three assertions that each catch a different silent failure. All three
+      # run even if one fails, so one run reports everything that is wrong.
+      - name: Verify the build is installable and standalone
+        if: always() && env.APP_PATH != ''
+        run: |
+          set -uo pipefail
+          FAILED=0
+          PLIST="$APP_PATH/Info.plist"
+
+          echo "=== 1. Deployment target (must allow iOS 16.7 on the iPhone X) ==="
+          MIN_OS=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$PLIST")
+          echo "MinimumOSVersion: $MIN_OS"
+          # Sorts as versions, so 16.10 would not compare as less than 16.7.
+          if [ "$(printf '%s\n%s\n' "$MIN_OS" "$MAX_DEPLOYMENT_TARGET" | sort -V | head -n 1)" != "$MIN_OS" ]; then
+            echo "::error title=Deployment target too high::MinimumOSVersion $MIN_OS is above $MAX_DEPLOYMENT_TARGET; the iPhone X on 16.7.16 cannot install this."
+            FAILED=1
+          fi
+          echo "CFBundleIdentifier: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")"
+          echo "CFBundleShortVersionString: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")"
+          echo "CFBundleVersion: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
+
+          echo "=== 2. The JS bundle is embedded (no Metro, no laptop) ==="
+          BUNDLE="$APP_PATH/main.jsbundle"
+          if [ ! -s "$BUNDLE" ]; then
+            echo "::error title=No JS bundle::main.jsbundle is missing or empty, so the app would need a Metro server to start."
+            FAILED=1
+          else
+            BYTES=$(stat -f%z "$BUNDLE")
+            HEADER=$(head -c 8 "$BUNDLE" | xxd -p)
+            echo "main.jsbundle: $BYTES bytes, header $HEADER"
+            # Hermes bytecode starts c6 1f bc 03. A plain text bundle starts
+            # with ASCII, which is the failure this is really looking for: a
+            # Release build that shipped the development bundle.
+            if [ "${HEADER:0:8}" = "c61fbc03" ]; then
+              echo "Hermes bytecode confirmed."
+            elif head -c 64 "$BUNDLE" | LC_ALL=C grep -qa '[ -~]\{16,\}'; then
+              echo "::error title=Not Hermes bytecode::main.jsbundle starts with plain text, so it was not compiled to Hermes."
+              FAILED=1
+            else
+              echo "::warning title=Unrecognised bundle header::Not text, but not the expected Hermes magic either. Header above - check it before trusting this build."
+            fi
+          fi
+
+          echo "=== 3. No development logging in the shipped bundle ==="
+          # `__DEV__` is compiled to false in a Release build and the minifier
+          # drops the branch, so the dev-log prefix should not survive. This is
+          # the same check that was done by hand in Task 9d, as a gate now.
+          if [ -s "$BUNDLE" ] && LC_ALL=C grep -qa '\[liftlog:api\]' "$BUNDLE"; then
+            echo "::error title=Dev logging shipped::The [liftlog:api] prefix is in the release bundle, so __DEV__ was not stripped."
+            FAILED=1
+          else
+            echo "No [liftlog:api] strings. Dev logging stripped."
+          fi
+
+          echo "=== 4. The icon and splash made it in ==="
+          # Not a gate - the asset catalogue is compiled, so these are a
+          # presence check and a prompt to look at the phone.
+          ls "$APP_PATH" | grep -iE 'assets.car|appicon|splash' || echo "(nothing matched by name; Assets.car holds them when compiled)"
+          test -f "$APP_PATH/Assets.car" && echo "Assets.car present ($(stat -f%z "$APP_PATH/Assets.car") bytes)"
+
+          exit $FAILED
+
+      - name: Upload the .ipa
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.meta.outputs.ipa_name }}
+          path: mobile/${{ steps.meta.outputs.ipa_name }}
+          retention-days: 30
+          if-no-files-found: error
+
+      # Only on a tag. `gh` is pre-installed on the runner, so this needs no
+      # third-party action - one less thing in the supply chain for a job that
+      # holds a write-scoped token.
+      - name: Attach to the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/mobile-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NOTES="Unsigned release build of LiftLog $VERSION ($BUILD_NUMBER), commit $SHORT_SHA, built against $EXPO_PUBLIC_API_URL. Unsigned on purpose: Sideloadly signs it at install time with a free Apple ID. Step-by-step install guide: docs/INSTALL-IOS.md"
+          gh release create "${{ github.ref_name }}" "$IPA_NAME"             --title "${{ github.ref_name }}"             --notes "$NOTES"             || gh release upload "${{ github.ref_name }}" "$IPA_NAME" --clobber

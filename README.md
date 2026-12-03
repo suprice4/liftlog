@@ -95,6 +95,22 @@ npm run db:prod:deploy                             # migrations + seed, interact
 migration, rolling back, rotating the signing key, a paused Supabase project,
 and cold starts.
 
+## Install on iPhone
+
+Day-to-day development runs in Expo Go. For a real, standalone app - JS bundle
+embedded, no laptop, no Metro - the **Mobile iOS IPA** workflow builds an
+**unsigned** release `.ipa` on a GitHub macOS runner (`expo prebuild` plus
+`xcodebuild`, no EAS). You download it and [Sideloadly](https://sideloadly.io/)
+signs it on install with a free Apple ID.
+
+Run it from the **Actions** tab, or push a `mobile-v*` tag to get the `.ipa`
+attached to a GitHub Release.
+
+[docs/INSTALL-IOS.md](docs/INSTALL-IOS.md) is the step-by-step guide for
+Windows: building, sideloading, trusting the profile on the phone, the 7-day
+free-account expiry and how to refresh it, updating in place, and the
+Sideloadly errors worth recognising.
+
 ## Security
 
 Every protection in the API is listed in [docs/SECURITY.md](docs/SECURITY.md)

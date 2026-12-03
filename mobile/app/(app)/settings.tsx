@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useAuth } from '@/auth/auth-context';
+import { BUILD_INFO, formatApiTarget, formatBuildLine } from '@/build-info';
 import { validateExistingPassword } from '@/auth/validation';
 import { Button } from '@/components/button';
 import { Chip } from '@/components/chip';
@@ -99,6 +100,8 @@ export default function SettingsScreen(): React.ReactElement {
           variant="secondary"
           onPress={() => void signOut()}
         />
+
+        <About />
 
         <View style={styles.dangerZone}>
           <Text style={styles.dangerHeading}>Danger zone</Text>
@@ -212,7 +215,37 @@ function WorkoutPreferences(): React.ReactElement {
   );
 }
 
+/**
+ * Which build is running, and which API it points at.
+ *
+ * Deliberately the least prominent block on the screen, and deliberately
+ * present. A sideloaded app has no TestFlight build list, no crash reporter
+ * and no attached laptop, so "which version is this?" has exactly one
+ * answerable place: here. The API host is on it too, because an app built
+ * against the wrong host fails in a way that looks like a server outage.
+ *
+ * Selectable text, so the whole line can be long-pressed and pasted into a
+ * note rather than transcribed from a phone screen.
+ */
+function About(): React.ReactElement {
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardLabel}>About</Text>
+      <Text style={styles.aboutText} selectable>
+        {formatBuildLine(BUILD_INFO)}
+      </Text>
+      <Text style={styles.aboutText} selectable>
+        API {formatApiTarget(BUILD_INFO)}
+      </Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  aboutText: {
+    ...typography.caption,
+    color: colors.textMuted,
+  },
   content: {
     paddingTop: spacing.lg,
     paddingBottom: spacing.xxxl,

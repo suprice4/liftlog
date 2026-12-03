@@ -9,11 +9,11 @@
     "userInterfaceStyle": "dark",
     "platforms": ["ios", "android"],
     "ios": {
-      "bundleIdentifier": "dev.liftlog.app",
+      "bundleIdentifier": "com.suprice4.liftlog",
       "supportsTablet": false
     },
     "android": {
-      "package": "dev.liftlog.app",
+      "package": "com.suprice4.liftlog",
       "adaptiveIcon": {
         "backgroundColor": "#0B0C0E",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
