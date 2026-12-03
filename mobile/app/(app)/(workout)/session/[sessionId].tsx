@@ -36,7 +36,14 @@ import { OfflineBadge } from '@/components/offline-badge';
 import { Screen } from '@/components/screen';
 import { ExercisePicker } from '@/exercises/exercise-picker';
 import { useSettings } from '@/settings/settings-context';
+import {
+  addExercise,
+  clearAddedExercises,
+  useAddedExercises,
+} from '@/workout/added-exercises';
 import { buildWorkoutCards, cardExerciseIds } from '@/workout/cards';
+import { clearFailedSets, useFailedSets } from '@/workout/failed-sets';
+import { FailedSetsBanner } from '@/workout/failed-sets-banner';
 import { ExerciseCard } from '@/workout/exercise-card';
 import { FinishSheet } from '@/workout/finish-sheet';
 import { NotesField } from '@/workout/notes-field';
@@ -88,7 +95,16 @@ export default function ActiveSessionScreen(): React.ReactElement {
   const updateNotes = useUpdateNotes(id);
   const { notice, showError, showInfo, dismiss } = useNotice();
 
-  const [addedExerciseIds, setAddedExerciseIds] = useState<string[]>([]);
+  /**
+   * Exercises added to this workout but not logged yet. A module-level store
+   * keyed by session id, not `useState`: it has to survive this screen
+   * unmounting (opening an exercise's history and coming back) and it must
+   * live outside the query cache so that a refetch of the session cannot
+   * overwrite it. See src/workout/added-exercises.ts.
+   */
+  const addedExercises = useAddedExercises(id);
+  /** Sets whose POST failed, recorded by the mutation itself. */
+  const failedSets = useFailedSets(id);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [finishOpen, setFinishOpen] = useState(false);
   const [timer, setTimer] = useState<RestTimerState>({
@@ -97,9 +113,8 @@ export default function ActiveSessionScreen(): React.ReactElement {
   });
 
   const cards = useMemo(
-    () =>
-      session.data ? buildWorkoutCards(session.data, addedExerciseIds) : [],
-    [session.data, addedExerciseIds],
+    () => (session.data ? buildWorkoutCards(session.data, addedExercises) : []),
+    [session.data, addedExercises],
   );
 
   // One batch request for every exercise on screen. The id list is the query
@@ -173,7 +188,13 @@ export default function ActiveSessionScreen(): React.ReactElement {
         isWarmup: values.isWarmup,
       };
 
-      logSetMutation.mutate(input, { onError: showError });
+      /**
+       * No per-call `onError` here. The mutation's own options record a
+       * failure in the failed-sets store, which the banner above renders -
+       * per-call callbacks would be lost if this screen unmounted before the
+       * request settled, which is exactly the case that matters offline.
+       */
+      logSetMutation.mutate(input);
       // Fired on the tap, not on the response: the buzz confirms that the app
       // took the input, which is true offline as well - the set is queued, not
       // lost. Waiting for the server would mean no feedback at all on a bad
@@ -187,7 +208,7 @@ export default function ActiveSessionScreen(): React.ReactElement {
         setTimer({ startedAtMs: Date.now(), durationSeconds: restSeconds });
       }
     },
-    [logSetMutation, restSeconds, showError],
+    [logSetMutation, restSeconds],
   );
 
   const removeSet = useCallback(
@@ -215,6 +236,8 @@ export default function ActiveSessionScreen(): React.ReactElement {
         onSuccess: () => {
           setFinishOpen(false);
           hapticSuccess();
+          clearAddedExercises(id);
+          clearFailedSets(id);
           // Back to the Workout tab root, which now shows the start picker
           // again because the active-session cache was set to null.
           router.replace('/');
@@ -242,6 +265,8 @@ export default function ActiveSessionScreen(): React.ReactElement {
         {
           onSuccess: () => {
             hapticDeleted();
+            clearAddedExercises(id);
+            clearFailedSets(id);
             router.replace('/');
           },
           onError: showError,
@@ -298,6 +323,17 @@ export default function ActiveSessionScreen(): React.ReactElement {
       >
         <NoticeBar notice={notice} onDismiss={dismiss} />
         <OfflineBadge pendingCount={pendingSets.length} />
+
+        <FailedSetsBanner
+          failed={failedSets}
+          sessionId={id}
+          unit={unit}
+          exerciseNameOf={(exerciseId) =>
+            cards.find((card) => card.exerciseId === exerciseId)?.exercise
+              .name ?? 'that exercise'
+          }
+          onRetry={(input) => logSetMutation.mutate(input)}
+        />
 
         {lastPerformance.isPending && exerciseIds.length > 0 ? (
           <Text style={styles.loadingLast}>
@@ -393,7 +429,7 @@ export default function ActiveSessionScreen(): React.ReactElement {
             heading="Add to this workout"
             excludeIds={exerciseIds}
             busy={false}
-            onAdd={(exerciseId) => {
+            onAdd={(exercise) => {
               /**
                * There is no "add an exercise to a session" endpoint, because a
                * session's exercises *are* its sets - the server derives them
@@ -401,12 +437,18 @@ export default function ActiveSessionScreen(): React.ReactElement {
                * appears, and the first logged set is what makes it real on the
                * server. An exercise opened and not lifted leaves no trace,
                * which is the behaviour you want.
+               *
+               * The whole exercise object is stored, not its id. An exercise
+               * with no sets is in no server response, so an id alone leaves
+               * nothing to render a card from - which is what Task 9e.1 was.
                */
-              setAddedExerciseIds((current) =>
-                current.includes(exerciseId)
-                  ? current
-                  : [...current, exerciseId],
-              );
+              addExercise(id, {
+                id: exercise.id,
+                name: exercise.name,
+                muscleGroup: exercise.muscleGroup,
+                equipment: exercise.equipment,
+                isCustom: exercise.isCustom,
+              });
               setPickerOpen(false);
             }}
           />

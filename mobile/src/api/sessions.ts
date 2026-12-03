@@ -8,7 +8,8 @@ import {
   type UseQueryResult,
 } from '@tanstack/react-query';
 import { api, call, callEmpty } from './client';
-import { ApiError } from './errors';
+import { ApiError, describeApiError } from './errors';
+import { clearFailedSet, recordFailedSet } from '@/workout/failed-sets';
 import { queryKeys } from './query-keys';
 import type {
   Rpe,
@@ -295,7 +296,26 @@ export function logSetMutationOptions(
       return error instanceof ApiError ? error.isRetryable : false;
     },
     retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 8000),
-    onSuccess: (session) => cacheSession(queryClient, session),
+    /**
+     * Both callbacks live here, on the mutation's **own** options, rather
+     * than being passed to `mutate(input, { onSuccess, onError })` at the
+     * call site. That is the Task 9e.1 fix for the second half of the bug.
+     *
+     * Per-call callbacks are attached to the observer that `useMutation`
+     * creates. A mutation outlives its observer on purpose - that is what
+     * lets a set queued offline finish after the user has navigated away -
+     * so an error reported only through a per-call `onError` is lost exactly
+     * when it matters most: a set that failed while nobody was looking. These
+     * run wherever the mutation finishes.
+     */
+    onSuccess: (session, input) => {
+      cacheSession(queryClient, session);
+      // The same id succeeding is what makes an earlier failure moot.
+      clearFailedSet(sessionId, input.id);
+    },
+    onError: (error, input) => {
+      recordFailedSet(sessionId, input, describeApiError(error));
+    },
   };
 }
 
