@@ -1,7 +1,13 @@
-import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseMutationResult,
+  type UseQueryResult,
+} from '@tanstack/react-query';
 import { api, call } from './client';
 import { queryKeys } from './query-client';
-import type { Exercise, MuscleGroup } from './types';
+import type { CreateExerciseBody, Exercise, MuscleGroup } from './types';
 
 /**
  * GET /exercises returns the default library plus this user's own custom
@@ -17,6 +23,35 @@ export function useExercises(): UseQueryResult<Exercise[]> {
     // refetches it, while a newly created custom exercise still appears
     // without a restart.
     staleTime: 5 * 60_000,
+  });
+}
+
+/**
+ * Create a custom exercise.
+ *
+ * Invalidating the exercise list is not optional here even though the response
+ * is the new exercise: the picker that triggered this is reading the list
+ * query, and the new row has to appear in it. Seeding the cache by hand with
+ * the returned object would work too, but the list is one cheap unpaginated
+ * request and getting it wrong means an exercise the user just created does
+ * not show up - the exact bug that makes an app feel broken.
+ *
+ * A duplicate name is a 409 and the 201st non-archived custom exercise is a
+ * 409 as well; both carry a message worth showing verbatim, so nothing is
+ * caught here.
+ */
+export function useCreateExercise(): UseMutationResult<
+  Exercise,
+  Error,
+  CreateExerciseBody
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: CreateExerciseBody) =>
+      call(() => api.POST('/exercises', { body })),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.exercises });
+    },
   });
 }
 

@@ -85,4 +85,10 @@ export const queryKeys = {
   me: ['auth', 'me'] as const,
   exercises: ['exercises'] as const,
   exerciseList: () => ['exercises', 'list'] as const,
+  splits: ['splits'] as const,
+  /** The summaries shown on the Splits tab. */
+  splitList: () => ['splits', 'list'] as const,
+  /** One split's whole tree. Separate from the list so a day rename does not
+   *  refetch every summary, and a rename does not refetch every tree. */
+  splitDetail: (splitId: string) => ['splits', 'detail', splitId] as const,
 };
