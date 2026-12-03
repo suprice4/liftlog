@@ -2170,3 +2170,204 @@ restoring `return response` and watching three of the four new tests fail.
 3. One line of server log beat three carefully reasoned hypotheses. `POST
    /auth/register 409` eliminated the entire client-to-server leg at a stroke.
    When a system has two halves, find out which half first.
+
+## Task 9b — Splits in the app
+
+Four screens, one modal, a fourth tab, and the first optimistic update in the
+codebase. The backend for all of it already existed since Task 5, so this task
+was almost entirely about *where state lives* and *what the user sees while the
+server has not answered yet*.
+
+### Four tabs, and a stack inside one of them
+
+`app/(app)/_layout.tsx` is a `Tabs` navigator; `app/(app)/splits/` is a folder
+with its own `_layout.tsx` holding a `Stack`. That nesting is what gives the
+Splits tab a list → detail → picker history while the tab bar stays put.
+
+Two things are different from web React Router here, and both matter:
+
+- **Each tab keeps its own history.** Switching from a split to Settings and
+  back returns to that split, not to the list. On the web you would have one
+  history stack and lose the position.
+- **Navigators are components, not configuration.** Screen options can be set
+  from inside the screen - `[splitId].tsx` renders `<Stack.Screen options={{
+  title: split.name }} />` once the data arrives. The title is derived state,
+  so it belongs with the data, not in the layout file that knows nothing about
+  it.
+
+`presentation: 'modal'` on the picker route gives the iOS sheet that slides up
+and can be swiped away. Swipe-to-dismiss *is* the Cancel button, which is why
+the picker has no Cancel of its own.
+
+### Optimistic updates: the pattern, and when it is worth it
+
+Every other mutation in this app waits for the server. Reorder does not, and
+the reason is that ↑ is a *positional* gesture: if the row only moves after the
+round trip, the next tap lands on whichever row slid into that spot. On a
+sleeping Render instance that round trip is over a second.
+
+TanStack Query's contract is three callbacks:
+
+```ts
+onMutate: async ({ dayIds }) => {
+  await queryClient.cancelQueries({ queryKey: key }); // 1
+  const previous = queryClient.getQueryData<SplitDetail>(key); // 2
+  queryClient.setQueryData(key, applyDayOrder(previous, dayIds)); // 3
+  return { previous }; // 4
+},
+onError: (_e, _vars, context) => {
+  queryClient.setQueryData(key, context.previous); // 5
+},
+onSettled: () => queryClient.invalidateQueries({ queryKey: key }), // 6
+```
+
+1. **Cancel in-flight refetches.** A GET that was already on its way would land
+   after the optimistic write and stomp it. This is the step people skip, and
+   the resulting bug - "the row jumps back for a moment, sometimes" - is
+   miserable to reproduce.
+2. **Snapshot**, because step 3 destroys the only copy of the old state.
+3. **Write the new state into the cache**, not into component state. The cache
+   *is* the state, so every screen reading this split moves at once and there
+   is no "is the real order in the cache or in this component" question.
+4. **Return the snapshot as `context`**, which is TanStack Query's way of
+   passing data from `onMutate` to `onError`/`onSettled`.
+5. **Roll back** on failure. The row visibly jumps home, which is the honest
+   report: the move did not happen.
+6. **Invalidate either way.** The optimistic write saves nothing; the server's
+   ordering is always the last word.
+
+`applyDayOrder` and `applyEntryOrder` are pure functions - split tree plus id
+list in, new split tree out - and they are unit tested without a QueryClient,
+a renderer, or a mock server. That is the payoff of keeping the transformation
+out of the callback.
+
+**What a 400 means here.** Both reorder endpoints require an *exact
+permutation* of what the server holds, so a 400 can only mean the client's list
+was stale: a day deleted on another device, or an earlier request that landed
+after this list was built. There is nothing for the user to fix, so the handler
+refetches and says "Split was updated, refreshed". This is the first place in
+the app where a status code is mapped to a *recovery* rather than to a message.
+
+### Templates by name, not by id
+
+The three starter splits (PPL, Upper/Lower, Full Body A/B/C) are defined in
+`src/splits/templates.ts` by exercise **name**, then resolved against
+`GET /exercises` at run time. The ids were right there in the backend's seed
+and pasting them in would have worked - which is exactly the trap. It would
+have put a second copy of the backend's primary keys in the app, silently wrong
+for any database seeded differently and rotting the first time a seed entry was
+replaced.
+
+A name that does not resolve is **skipped and reported**, never fatal. One
+missing lift should cost the user a row, not the whole split. `describeMissing`
+turns the skipped names into one sentence, and the preview shows the resolved
+tree *before* the POST, so what is created is never a surprise.
+
+Creation is a single nested `POST /splits`: days and exercises in one body, one
+transaction on the server. The alternative - create split, then 3 days, then 19
+exercises - is 23 requests with 22 ways to end up half-built.
+
+### Deriving the filter chips from the data
+
+The picker's muscle-group chips come from `availableMuscleGroups(pool)`, not
+from the `MuscleGroup` enum. The default library has no forearm exercise, so
+rendering the enum would ship a FOREARMS chip that filters to nothing on day
+one. The chips are derived from the pool *after* excluding what is already on
+the day, so a chip can never produce an empty list.
+
+The "create an exercise" form does the opposite and renders the whole enum -
+because there the list is "what is allowed", and FOREARMS being missing from
+the library is precisely why someone would be creating a forearm exercise.
+
+All the filtering is client-side even though the endpoint accepts `search` and
+`muscleGroup` params. `GET /exercises` is deliberately unpaginated (35 defaults
+plus at most 200 custom), so the whole list is already in the cache: typing
+costs no requests and shows no spinner, which is what you want on gym wifi.
+
+### Precise invalidation
+
+`GET /splits` returns summaries with a `dayCount`; `GET /splits/:id` returns
+the tree. They are separate cache entries, so each mutation invalidates only
+what it actually changed:
+
+| Mutation | Detail | List | Why |
+|---|---|---|---|
+| rename split | yes | yes | the name is in both |
+| add / delete day | yes | yes | `dayCount` changed |
+| rename day, all entry writes | yes | no | the summary cannot see it |
+| delete split | **removed** | yes | refetching a deleted row is a 404 |
+
+`removeQueries`, not `invalidateQueries`, for the delete. Invalidating would
+schedule a refetch of a split that no longer exists.
+
+`useCreateSplit` also *seeds* the detail cache with the response, since the
+create returns the whole tree - so navigating to the new split renders
+instantly instead of spending a round trip on data already in hand.
+
+### Edit mode is not a draft
+
+The Edit toggle on the detail screen looks like a form mode and deliberately is
+not one. Every control writes straight through to its own endpoint; there is no
+Save button for the tree and nothing is lost by backgrounding the app
+mid-edit. The toggle exists only to keep eleven controls off the screen while
+you are *reading* the plan, which is what the screen is for most of the time.
+
+The deeper reason there is no "save the whole split" button is a Task 5
+decision: day and entry ids must stay stable because `WorkoutSession.splitDayId`
+points at them. A whole-tree replace would delete and recreate rows, quietly
+cutting every past session loose from its day. The API shape is what makes the
+UI shape obvious.
+
+Which is also why both delete confirmations say **"Your past workouts keep
+their history."** That is true because of three backend decisions - the
+`splitName`/`splitDayName` snapshots taken at session start, `SetNull` on
+`splitDayId`, and `Restrict` on `SetLog.exercise` - not because of anything the
+app does. "Delete my split" sounds like it should take the workouts with it, so
+it is worth saying out loud.
+
+### Double-tap protection, and the one place it is wrong
+
+Mutations never retry (the global default from 9a), so a double tap is not just
+wasteful: two moves racing would build two orders from the same starting list,
+and the second would be a stale permutation. One `busy` flag therefore disables
+every control while any mutation is in flight.
+
+The reorder mutations are deliberately **excluded** from that flag. Their
+optimistic update has already moved the row, so blocking the next tap for a
+round trip would undo the responsiveness the optimistic write buys. Their own
+400 handler is what covers the stale case.
+
+### Small things worth keeping
+
+- **`FlatList`'s `ListFooterComponent` takes an element or a component, not
+  `null`.** A `cond ? <X/> : null` footer is a type error; invert it to
+  `!cond ? undefined : <X/>`.
+- **`.expo/types/router.d.ts` is generated by `expo start`, not by
+  `expo export`, and `.expo/` is gitignored.** So typed routes are a local
+  development aid: with the file present, a wrong `href` is a type error; in CI
+  it is just a string. A stale copy is worse than none - it reported every new
+  route as invalid until it was deleted and regenerated.
+- **`Alert.alert` wrapped in a promise** (`src/components/confirm.ts`) lets a
+  destructive action read linearly: `if (!(await confirmDestructive(...)))
+  return;`. `onDismiss` resolves `false`, so tapping outside means no.
+- **Errors stay until dismissed; info and success auto-dismiss.** A limit the
+  user has hit ("20 exercises per day") is worth re-reading; "refreshed" is
+  not. The `useNotice` timer is cleared on unmount, which is what stops a
+  `setState` on a screen that has already been popped.
+- **Backend 409 messages are shown verbatim.** Every limit - 20 splits, 14
+  days, 20 exercises, duplicate exercise on a day - already arrives as a
+  sentence written for a human. Replacing it with "Something went wrong" throws
+  away the only part of the response that tells the user what to do next.
+
+### Interview questions this answers
+
+- *What is an optimistic update, and what breaks without `cancelQueries`?*
+- *Why would you reorder a list by sending the whole id order rather than a
+  "move" operation?* (The permutation check doubles as authorization: the
+  updates then run on `where: { id }` alone.)
+- *Your API has a list endpoint and a detail endpoint for the same resource.
+  Which do you invalidate after which mutation, and why not just invalidate
+  everything?*
+- *Why would a client resolve references by name at run time instead of
+  embedding ids?*
+- *Why does deleting a plan not delete the history that came from it?*
