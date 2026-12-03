@@ -178,9 +178,23 @@ describe('buildWorkoutCards', () => {
     expect(cards[0]?.isDone).toBe(false);
   });
 
-  it('drops an added id with no exercise data behind it', () => {
-    const cards = buildWorkoutCards(session(), ['ghost']);
-    expect(cards).toEqual([]);
+  /**
+   * Task 9e.1. This case used to assert the opposite - that an added exercise
+   * the server knows nothing about is dropped - and that assertion was the
+   * bug, written down. An exercise with no sets appears in no server
+   * response, so "the server has never heard of it" is the *normal* state of
+   * a freshly added exercise, not an error. In a freestyle session there is
+   * no plan either, so dropping it meant the card never appeared and the
+   * exercise could not be logged at all.
+   */
+  it('renders a card for an added exercise the session knows nothing about', () => {
+    const cards = buildWorkoutCards(session(), [exercise('fly', 'Cable Fly')]);
+
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.exercise.name).toBe('Cable Fly');
+    expect(cards[0]?.sets).toEqual([]);
+    expect(cards[0]?.target).toBeNull();
+    expect(cards[0]?.isPlaceholder).toBe(true);
   });
 
   it('does not re-add an exercise that is already a card', () => {
@@ -188,9 +202,36 @@ describe('buildWorkoutCards', () => {
       session({
         exercises: [{ exercise: exercise('fly', 'Cable Fly'), sets: [set(1)] }],
       }),
-      ['fly'],
+      [exercise('fly', 'Cable Fly')],
     );
     expect(cards).toHaveLength(1);
+    // The server's copy wins, and its sets come with it.
+    expect(cards[0]?.sets).toHaveLength(1);
+    expect(cards[0]?.isPlaceholder).toBe(false);
+  });
+
+  it('keeps an added exercise out of the way of the plan', () => {
+    const cards = buildWorkoutCards(
+      session({
+        plan: [
+          {
+            id: 'entry-1',
+            orderIndex: 0,
+            exercise: exercise('bench', 'Bench Press'),
+            targetSets: 3,
+            targetRepsMin: 8,
+            targetRepsMax: 12,
+          },
+        ],
+      }),
+      [exercise('bench', 'Bench Press'), exercise('fly', 'Cable Fly')],
+    );
+
+    // The planned one keeps its target and its position; only the genuinely
+    // new exercise is appended.
+    expect(cards.map((card) => card.exerciseId)).toEqual(['bench', 'fly']);
+    expect(cards[0]?.target).not.toBeNull();
+    expect(cards[1]?.target).toBeNull();
   });
 });
 

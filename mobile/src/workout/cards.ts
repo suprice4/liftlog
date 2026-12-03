@@ -24,6 +24,15 @@ import type {
  *      lift should leave no trace - but it does mean these cards do not
  *      survive the app being killed. Called out in LEARNING.md.
  *
+ * **The third group takes whole exercise objects, not ids, and that is the
+ * Task 9e.1 fix.** It used to take ids and look each one up in the session
+ * returned by the server - which, for an exercise with no sets, cannot
+ * contain it. On a split day the `plan` happened to supply the object and the
+ * card appeared anyway; in a freestyle session there is no plan, so every
+ * added exercise was silently dropped and could never be logged. The caller
+ * now owns the objects (`src/workout/added-exercises.ts`), so this function
+ * needs nothing from the server to render the card.
+ *
  * `plan` is only present while the session is active *and* its split day still
  * exists, so a finished session or a deleted day degrades to "everything is
  * unplanned", which is exactly right.
@@ -46,8 +55,11 @@ export interface WorkoutCard {
 
 export function buildWorkoutCards(
   session: SessionDetail,
-  /** Exercise ids added on this screen that may not be logged yet. */
-  addedExerciseIds: readonly string[] = [],
+  /**
+   * Exercises added to this session locally, which may not be logged yet.
+   * Whole objects, because an unlogged exercise is in no server response.
+   */
+  addedExercises: readonly SessionExerciseInfo[] = [],
 ): WorkoutCard[] {
   const logged = new Map(
     session.exercises.map((entry) => [entry.exercise.id, entry]),
@@ -83,17 +95,22 @@ export function buildWorkoutCards(
     );
   }
 
-  // 3. Local placeholders, in the order they were added.
-  for (const id of addedExerciseIds) {
-    if (seen.has(id)) continue;
-    const entry = logged.get(id);
-    // An id with no exercise anywhere is dropped rather than rendered as a
-    // nameless card; the picker only ever supplies ids it has an object for,
-    // so this is belt and braces.
-    if (!entry) continue;
-    seen.add(id);
+  // 3. Local placeholders, in the order they were added. De-duplicated
+  //    against the two groups above, so an exercise that has since been
+  //    logged - or that was in the plan all along - is not a second card.
+  for (const added of addedExercises) {
+    if (seen.has(added.id)) continue;
+    seen.add(added.id);
+    // Prefer the server's copy of the exercise when there is one: it is the
+    // same five fields, but it is the one the rest of the session is built
+    // from. The local object is what makes the card renderable at all.
+    const entry = logged.get(added.id);
     cards.push(
-      makeCard({ exercise: entry.exercise, target: null, sets: entry.sets }),
+      makeCard({
+        exercise: entry?.exercise ?? added,
+        target: null,
+        sets: entry?.sets ?? [],
+      }),
     );
   }
 

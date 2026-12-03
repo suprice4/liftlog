@@ -55,7 +55,13 @@ export function ExercisePicker({
   excludeIds: readonly string[];
   busy: boolean;
   /** Called with the chosen - or freshly created - exercise id. */
-  onAdd: (exerciseId: string) => void;
+  /**
+   * The whole exercise, not just its id. The active-workout screen needs the
+   * object: an exercise with no sets appears in no server response, so the
+   * card can only be rendered from what the picker already has in hand.
+   * Callers that only want the id just read `.id`.
+   */
+  onAdd: (exercise: Exercise) => void;
 }): React.ReactElement {
   const { data: exercises, isPending, error, refetch } = useExercises();
   const createExercise = useCreateExercise();
@@ -108,7 +114,7 @@ export function ExercisePicker({
             // Created, then added in the same gesture: the user asked for this
             // exercise *here*, so stopping at "created" would leave them to
             // find it in a list they have already searched.
-            onSuccess: (exercise) => onAdd(exercise.id),
+            onSuccess: (exercise) => onAdd(exercise),
             onError: showError,
           });
         }}
@@ -164,7 +170,7 @@ export function ExercisePicker({
           <ExerciseOption
             exercise={item}
             disabled={busy}
-            onPress={() => onAdd(item.id)}
+            onPress={() => onAdd(item)}
           />
         )}
         ListEmptyComponent={

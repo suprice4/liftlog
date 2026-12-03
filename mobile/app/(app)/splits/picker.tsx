@@ -52,10 +52,10 @@ export default function SplitDayPickerScreen(): React.ReactElement {
         heading={day ? `Add to ${day.name}` : 'Search'}
         excludeIds={excludeIds}
         busy={addEntry.isPending}
-        onAdd={(exerciseId) => {
+        onAdd={(exercise) => {
           if (!dayId) return;
           addEntry.mutate(
-            { dayId, exerciseId, ...DEFAULT_TARGETS },
+            { dayId, exerciseId: exercise.id, ...DEFAULT_TARGETS },
             { onSuccess: () => router.back(), onError: showError },
           );
         }}
