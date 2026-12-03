@@ -29,6 +29,10 @@ export default function WorkoutLayout(): React.ReactElement {
         name="session/[sessionId]"
         options={{ headerShown: false }}
       />
+      <Stack.Screen
+        name="exercise/[exerciseId]"
+        options={{ title: 'History' }}
+      />
     </Stack>
   );
 }

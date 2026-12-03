@@ -2,7 +2,7 @@ import * as Crypto from 'expo-crypto';
 import { useKeepAwake } from 'expo-keep-awake';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutationState } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -10,7 +10,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { useLastPerformance } from '@/api/last-performance';
@@ -26,6 +25,11 @@ import {
 } from '@/api/sessions';
 import { Button } from '@/components/button';
 import { confirmDestructive } from '@/components/confirm';
+import {
+  hapticDeleted,
+  hapticLogged,
+  hapticSuccess,
+} from '@/components/haptics';
 import { ErrorMessage } from '@/components/message';
 import { NoticeBar, useNotice } from '@/components/notice';
 import { OfflineBadge } from '@/components/offline-badge';
@@ -35,6 +39,7 @@ import { useSettings } from '@/settings/settings-context';
 import { buildWorkoutCards, cardExerciseIds } from '@/workout/cards';
 import { ExerciseCard } from '@/workout/exercise-card';
 import { FinishSheet } from '@/workout/finish-sheet';
+import { NotesField } from '@/workout/notes-field';
 import { RestBar } from '@/workout/rest-bar';
 import {
   adjustDuration,
@@ -43,11 +48,6 @@ import {
 } from '@/workout/rest-timer';
 import { useNow } from '@/workout/use-now';
 import { colors, radius, spacing, typography } from '@/theme';
-
-/** Notes are saved this long after the last keystroke. */
-const NOTES_DEBOUNCE_MS = 1200;
-/** Matches @MaxLength(500) on UpdateSessionDto.notes. */
-const MAX_NOTES = 500;
 
 /**
  * The active workout screen - the one that gets used in a gym, one-handed,
@@ -135,24 +135,9 @@ export default function ActiveSessionScreen(): React.ReactElement {
 
   /* --------------------------------------------------------------- notes */
 
-  const [notesDraft, setNotesDraft] = useState<string | null>(null);
-  // The draft starts as null and only becomes a string once the user types, so
-  // the TextInput shows the server's value until then and a slow first load
-  // cannot blank it.
-  const notesValue = notesDraft ?? session.data?.notes ?? '';
+  // The draft, the debounce and the 500-character cap all live in
+  // NotesField, which the history detail screen uses too.
   const saveNotes = updateNotes.mutate;
-
-  useEffect(() => {
-    if (notesDraft === null) return;
-    if (notesDraft === (session.data?.notes ?? '')) return;
-
-    const handle = setTimeout(() => {
-      saveNotes({ notes: notesDraft });
-    }, NOTES_DEBOUNCE_MS);
-    // Clearing on every keystroke is the debounce: the save only fires once
-    // the user has stopped typing for the interval.
-    return () => clearTimeout(handle);
-  }, [notesDraft, session.data?.notes, saveNotes]);
 
   /* ---------------------------------------------------------------- sets */
 
@@ -189,6 +174,11 @@ export default function ActiveSessionScreen(): React.ReactElement {
       };
 
       logSetMutation.mutate(input, { onError: showError });
+      // Fired on the tap, not on the response: the buzz confirms that the app
+      // took the input, which is true offline as well - the set is queued, not
+      // lost. Waiting for the server would mean no feedback at all on a bad
+      // connection, which is when reassurance matters most.
+      hapticLogged();
 
       // Rest starts on the tap, not on the server's reply: the clock the user
       // cares about started when they racked the bar. Warm-ups do not start
@@ -210,6 +200,7 @@ export default function ActiveSessionScreen(): React.ReactElement {
         });
         if (!confirmed) return;
         deleteSet.mutate({ setId }, { onError: showError });
+        hapticDeleted();
       })();
     },
     [deleteSet, showError],
@@ -223,6 +214,7 @@ export default function ActiveSessionScreen(): React.ReactElement {
       {
         onSuccess: () => {
           setFinishOpen(false);
+          hapticSuccess();
           // Back to the Workout tab root, which now shows the start picker
           // again because the active-session cache was set to null.
           router.replace('/');
@@ -247,7 +239,13 @@ export default function ActiveSessionScreen(): React.ReactElement {
       if (!confirmed) return;
       deleteSession.mutate(
         { sessionId: id },
-        { onSuccess: () => router.replace('/'), onError: showError },
+        {
+          onSuccess: () => {
+            hapticDeleted();
+            router.replace('/');
+          },
+          onError: showError,
+        },
       );
     })();
   };
@@ -330,6 +328,12 @@ export default function ActiveSessionScreen(): React.ReactElement {
                   `set ${set.setNumber} of ${card.exercise.name}`,
                 )
               }
+              onOpenHistory={() =>
+                router.push({
+                  pathname: '/exercise/[exerciseId]',
+                  params: { exerciseId: card.exerciseId },
+                })
+              }
             />
           ))
         )}
@@ -340,24 +344,11 @@ export default function ActiveSessionScreen(): React.ReactElement {
           onPress={() => setPickerOpen(true)}
         />
 
-        <View style={styles.notesBlock}>
-          <Text style={styles.notesLabel}>
-            Notes {updateNotes.isPending ? '· saving…' : ''}
-          </Text>
-          <TextInput
-            value={notesValue}
-            onChangeText={setNotesDraft}
-            placeholder="How did it feel?"
-            placeholderTextColor={colors.textFaint}
-            multiline
-            maxLength={MAX_NOTES}
-            accessibilityLabel="Workout notes"
-            style={styles.notesInput}
-          />
-          <Text style={styles.notesCount}>
-            {notesValue.length}/{MAX_NOTES}
-          </Text>
-        </View>
+        <NotesField
+          savedValue={session.data?.notes}
+          saving={updateNotes.isPending}
+          onSave={(notes) => saveNotes({ notes }, { onError: showError })}
+        />
 
         <Button
           label="Discard this workout"
@@ -535,30 +526,6 @@ const styles = StyleSheet.create({
   empty: {
     ...typography.body,
     color: colors.textMuted,
-  },
-  notesBlock: {
-    gap: spacing.xs,
-    paddingTop: spacing.md,
-  },
-  notesLabel: {
-    ...typography.label,
-    color: colors.textMuted,
-  },
-  notesInput: {
-    ...typography.body,
-    color: colors.text,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.md,
-    padding: spacing.md,
-    minHeight: 88,
-    textAlignVertical: 'top',
-  },
-  notesCount: {
-    ...typography.caption,
-    color: colors.textFaint,
-    textAlign: 'right',
   },
   restSlot: {
     paddingHorizontal: spacing.lg,

@@ -34,6 +34,7 @@ export function ExerciseCard({
   onLog,
   onUpdateSet,
   onDeleteSet,
+  onOpenHistory,
 }: {
   card: WorkoutCard;
   lastPerformance: LastPerformance | null;
@@ -49,6 +50,8 @@ export function ExerciseCard({
   }) => void;
   onUpdateSet: (setId: string, changes: UpdateSetBody) => void;
   onDeleteSet: (set: SessionSet) => void;
+  /** Tapping the exercise's name opens its whole history. */
+  onOpenHistory: () => void;
 }): React.ReactElement {
   const [collapsed, setCollapsed] = useState(card.isDone);
   const [showWarmups, setShowWarmups] = useState(false);
@@ -72,10 +75,24 @@ export function ExerciseCard({
         style={styles.header}
       >
         <View style={styles.headerText}>
-          <Text style={styles.name} numberOfLines={2}>
-            {card.isDone ? '✓ ' : ''}
-            {card.exercise.name}
-          </Text>
+          {/*
+            A Pressable inside a Pressable: the inner one wins the touch, so
+            the name opens this lift's history while the rest of the header
+            still collapses the card. Nesting rather than splitting the header
+            keeps the name where it belongs - it is the obvious thing to tap
+            to ask "what have I been doing on this lift?".
+          */}
+          <Pressable
+            onPress={onOpenHistory}
+            accessibilityRole="button"
+            accessibilityLabel={`${card.exercise.name}, see its history`}
+            hitSlop={spacing.sm}
+          >
+            <Text style={styles.name} numberOfLines={2}>
+              {card.isDone ? '✓ ' : ''}
+              {card.exercise.name}
+            </Text>
+          </Pressable>
           <Text style={styles.meta}>
             {card.target
               ? `${formatTarget(toTargetShape(card.target))} · `
