@@ -123,6 +123,9 @@ export const queryKeys = {
   me: ['auth', 'me'] as const,
   exercises: ['exercises'] as const,
   exerciseList: () => ['exercises', 'list'] as const,
+  /** One exercise by id, including archived ones (the list excludes those). */
+  exerciseDetail: (exerciseId: string) =>
+    ['exercises', 'detail', exerciseId] as const,
   splits: ['splits'] as const,
   /** The summaries shown on the Splits tab. */
   splitList: () => ['splits', 'list'] as const,
@@ -140,6 +143,12 @@ export const queryKeys = {
    * so the same batch requested in a different order is one cache entry rather
    * than two.
    */
+  /**
+   * One lift's full history, paginated. The pages live under this one key:
+   * `useInfiniteQuery` stores every page in a single cache entry.
+   */
+  exerciseHistory: (exerciseId: string) =>
+    ['exercises', 'history', exerciseId] as const,
   lastPerformance: (exerciseIds: readonly string[]) =>
     [
       'exercises',

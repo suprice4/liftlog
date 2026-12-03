@@ -141,6 +141,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/exercises/{id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every session in which the user performed this exercise.
+         * @description Newest first, cursor-paginated on the same `(startedAt, id)` key as `GET /sessions`.
+         *
+         *     Same definition as "last time": **finished** sessions containing at least one non-warm-up set of this exercise. A session where the user only warmed up on the lift is not a performance of it, and an active session is not history yet - so the first row here is always the session `last-performance` reports.
+         *
+         *     Each entry carries only the sets of this exercise (warm-ups included and flagged), its top working set, its working-set count and its volume, which is what the Phase 2 progress charts will plot. A lift with no history is an empty page, not a 404.
+         */
+        get: operations["ExercisesController_listHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/exercises/{id}": {
         parameters: {
             query?: never;
@@ -660,6 +684,51 @@ export interface components {
         LastPerformancePageDto: {
             /** @description One entry per requested id, in the order they were requested. */
             items: components["schemas"]["LastPerformanceItemDto"][];
+        };
+        ExerciseHistoryEntryDto: {
+            /** Format: uuid */
+            sessionId: string;
+            /**
+             * Format: date-time
+             * @example 2026-11-28T17:00:00.000Z
+             */
+            startedAt: string;
+            /**
+             * Format: date-time
+             * @description Always set in practice: this endpoint only returns finished sessions. Nullable because the column is.
+             * @example 2026-11-28T18:12:00.000Z
+             */
+            endedAt: string | null;
+            /**
+             * @description Snapshot taken when that session started, so it still reads correctly after the split has been renamed or deleted. Null for a freestyle session.
+             * @example PPL
+             */
+            splitName: string | null;
+            /**
+             * @description Snapshot, as above. Null for a freestyle session.
+             * @example Push
+             */
+            splitDayName: string | null;
+            /** @description Every set of this exercise in that session, in setNumber order, warm-ups included and flagged. */
+            sets: components["schemas"]["LastPerformanceSetDto"][];
+            /** @description The heaviest working set, ties broken on more reps. */
+            topSet: components["schemas"]["TopSetDto"];
+            /**
+             * @description Working sets of this exercise in that session.
+             * @example 3
+             */
+            workingSetCount: number;
+            /**
+             * @description Sum of weight x reps over the working sets of **this exercise only**, in kilograms. One of the two series the Phase 2 progress charts will plot.
+             * @example 1920
+             */
+            volumeKg: number;
+        };
+        ExerciseHistoryPageDto: {
+            /** @description Newest first. */
+            items: components["schemas"]["ExerciseHistoryEntryDto"][];
+            /** @description Pass as `cursor` for the next page. Null on the last page. Same format as `GET /sessions`. */
+            nextCursor: string | null;
         };
         CreateExerciseDto: {
             /** @example Pec Deck */
@@ -1419,6 +1488,49 @@ export interface operations {
                 };
             };
             /** @description No such exercise, or it belongs to another user. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponseDto"];
+                };
+            };
+        };
+    };
+    ExercisesController_listHistory: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description The `nextCursor` from the previous page. Opaque - do not parse or construct it. A malformed cursor is a 400. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExerciseHistoryPageDto"];
+                };
+            };
+            /** @description Missing, malformed or expired token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponseDto"];
+                };
+            };
+            /** @description No such exercise, or it belongs to another user - the same 404 either way. Archived exercises are **not** a 404 here: their history still exists. */
             404: {
                 headers: {
                     [name: string]: unknown;

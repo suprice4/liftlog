@@ -1,6 +1,6 @@
-import * as Haptics from 'expo-haptics';
 import { useEffect } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { hapticSuccess } from '@/components/haptics';
 import { colors, radius, spacing, typography } from '@/theme';
 import {
   formatClock,
@@ -51,11 +51,7 @@ export function RestBar({
    */
   useEffect(() => {
     if (!isOver) return;
-    void Haptics.notificationAsync(
-      Haptics.NotificationFeedbackType.Success,
-    ).catch(() => {
-      // A device with haptics disabled, or a simulator. Not worth surfacing.
-    });
+    hapticSuccess();
   }, [isOver, timer.startedAtMs]);
 
   if (!active) return null;

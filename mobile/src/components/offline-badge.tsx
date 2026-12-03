@@ -17,10 +17,10 @@ import { colors, radius, spacing, typography } from '@/theme';
  * the badge counts what is at risk.
  */
 export function OfflineBadge({
-  pendingCount,
+  pendingCount = 0,
 }: {
-  /** Sets waiting to reach the server. */
-  pendingCount: number;
+  /** Sets waiting to reach the server. Zero on screens that log none. */
+  pendingCount?: number;
 }): React.ReactElement | null {
   const online = useIsOnline();
 

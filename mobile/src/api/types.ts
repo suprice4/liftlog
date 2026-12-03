@@ -47,3 +47,7 @@ export type LastPerformance = NonNullable<
   components['schemas']['LastPerformanceItemDto']['lastPerformance']
 >;
 export type LastPerformanceSet = components['schemas']['LastPerformanceSetDto'];
+export type ExerciseHistoryPage =
+  components['schemas']['ExerciseHistoryPageDto'];
+export type ExerciseHistoryEntry =
+  components['schemas']['ExerciseHistoryEntryDto'];

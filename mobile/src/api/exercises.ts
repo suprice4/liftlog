@@ -27,6 +27,29 @@ export function useExercises(): UseQueryResult<Exercise[]> {
 }
 
 /**
+ * One exercise by id.
+ *
+ * Needed as well as `useExercises` because that list excludes **archived**
+ * exercises, and an archived lift is exactly the one whose history screen
+ * still has to show a name: deleting a custom exercise that has logged sets
+ * archives it rather than removing it. `GET /exercises/:id` returns archived
+ * ones on purpose.
+ *
+ * The same staleTime as the list: a name changes about once.
+ */
+export function useExercise(exerciseId: string): UseQueryResult<Exercise> {
+  return useQuery({
+    queryKey: queryKeys.exerciseDetail(exerciseId),
+    queryFn: () =>
+      call(() =>
+        api.GET('/exercises/{id}', { params: { path: { id: exerciseId } } }),
+      ),
+    enabled: exerciseId.length > 0,
+    staleTime: 5 * 60_000,
+  });
+}
+
+/**
  * Create a custom exercise.
  *
  * Invalidating the exercise list is not optional here even though the response
