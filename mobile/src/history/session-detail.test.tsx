@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react-native';
 import SessionDetailScreen from '../../app/(app)/history/[sessionId]';
-import { queryKeys } from '@/api/query-client';
+import { queryKeys } from '@/api/query-keys';
 import { renderWithProviders } from '@/test-utils';
 
 /**

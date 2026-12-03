@@ -9,7 +9,7 @@ import {
 } from '@tanstack/react-query';
 import { api, call, callEmpty } from './client';
 import { ApiError } from './errors';
-import { queryKeys } from './query-client';
+import { queryKeys } from './query-keys';
 import type {
   Rpe,
   SessionDetail,
@@ -75,7 +75,10 @@ export function useSession(
  */
 export function useRecentSessions(): UseQueryResult<SessionSummary[]> {
   return useQuery({
-    queryKey: queryKeys.sessionHistory(),
+    // `sessionRecent`, **not** `sessionHistory`: that one belongs to the
+    // History tab's `useInfiniteQuery`, which stores `{ pages, pageParams }`
+    // under it. Sharing the key crashed the History tab (Task 9d.2).
+    queryKey: queryKeys.sessionRecent(),
     queryFn: async () => {
       const page = await call(() =>
         api.GET('/sessions', { params: { query: { limit: 20 } } }),
@@ -143,6 +146,9 @@ export function useFinishSession(): UseMutationResult<
       void queryClient.invalidateQueries({
         queryKey: queryKeys.sessionHistory(),
       });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.sessionRecent(),
+      });
     },
   });
 }
@@ -168,6 +174,9 @@ export function useDeleteSession(): UseMutationResult<
       queryClient.setQueryData(queryKeys.sessionActive(), { session: null });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.sessionHistory(),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.sessionRecent(),
       });
     },
   });

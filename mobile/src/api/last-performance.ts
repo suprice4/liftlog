@@ -1,6 +1,6 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { api, call } from './client';
-import { queryKeys } from './query-client';
+import { queryKeys } from './query-keys';
 import type { LastPerformance } from './types';
 
 /**

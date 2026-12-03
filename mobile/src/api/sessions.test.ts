@@ -3,7 +3,7 @@ import {
   type MutationFunctionContext,
 } from '@tanstack/react-query';
 import { ApiError } from './errors';
-import { queryKeys } from './query-client';
+import { queryKeys } from './query-keys';
 import { activeSessionIdFromError, logSetMutationOptions } from './sessions';
 import type { LogSetInput } from './sessions';
 import type { SessionDetail } from './types';

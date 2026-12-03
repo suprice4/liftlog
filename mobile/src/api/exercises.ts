@@ -6,7 +6,7 @@ import {
   type UseQueryResult,
 } from '@tanstack/react-query';
 import { api, call } from './client';
-import { queryKeys } from './query-client';
+import { queryKeys } from './query-keys';
 import type { CreateExerciseBody, Exercise, MuscleGroup } from './types';
 
 /**

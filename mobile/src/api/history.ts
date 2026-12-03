@@ -6,7 +6,7 @@ import {
   type UseInfiniteQueryResult,
 } from '@tanstack/react-query';
 import { api, call } from './client';
-import { queryKeys } from './query-client';
+import { queryKeys } from './query-keys';
 import type { ExerciseHistoryPage, SessionPage, SessionSummary } from './types';
 
 /**
@@ -123,8 +123,13 @@ export function invalidateHistoryAfterEdit(
     queryKey: queryKeys.sessionDetail(sessionId),
   });
   // The summary row's duration, set count and volume all change with an edit.
+  // Two keys, because the same list is read in two shapes: the History tab's
+  // pages and the Workout tab's single recent page (see `query-keys.ts`).
   void queryClient.invalidateQueries({
     queryKey: queryKeys.sessionHistory(),
+  });
+  void queryClient.invalidateQueries({
+    queryKey: queryKeys.sessionRecent(),
   });
   void queryClient.invalidateQueries({
     predicate: (query) =>

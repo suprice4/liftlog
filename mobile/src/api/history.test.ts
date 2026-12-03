@@ -4,7 +4,7 @@ import {
   invalidateHistoryAfterEdit,
   lastPerformanceKeyMatches,
 } from './history';
-import { queryKeys } from './query-client';
+import { queryKeys } from './query-keys';
 import type { SessionPage } from './types';
 
 const BENCH = 'bench-id';

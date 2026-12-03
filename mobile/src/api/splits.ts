@@ -7,7 +7,7 @@ import {
   type UseQueryResult,
 } from '@tanstack/react-query';
 import { api, call, callEmpty } from './client';
-import { queryKeys } from './query-client';
+import { queryKeys } from './query-keys';
 import type {
   CreateSplitBody,
   SplitDetail,
