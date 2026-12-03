@@ -3,13 +3,21 @@ import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useAuth } from '@/auth/auth-context';
 import { validateExistingPassword } from '@/auth/validation';
 import { Button } from '@/components/button';
+import { Chip } from '@/components/chip';
 import { ErrorMessage } from '@/components/message';
 import { Screen } from '@/components/screen';
 import { TextField } from '@/components/text-field';
+import {
+  REST_PRESETS,
+  useSettings,
+  type RestSeconds,
+} from '@/settings/settings-context';
+import { formatWeight, UNIT_LABELS, type WeightUnit } from '@/settings/units';
+import { formatClock } from '@/workout/rest-timer';
 import { colors, radius, spacing, typography } from '@/theme';
 
 /**
- * Account settings: who is signed in, sign out, and delete the account.
+ * Preferences and account: units, rest timer, sign out, delete the account.
  *
  * Deleting from inside the app is not a nice-to-have. App Store Review
  * Guideline 5.1.1(v) requires any app with account creation to offer account
@@ -84,6 +92,8 @@ export default function SettingsScreen(): React.ReactElement {
           <Text style={styles.cardValue}>{user?.email ?? '—'}</Text>
         </View>
 
+        <WorkoutPreferences />
+
         <Button
           label="Sign out"
           variant="secondary"
@@ -149,11 +159,79 @@ export default function SettingsScreen(): React.ReactElement {
   );
 }
 
+/**
+ * The two device preferences.
+ *
+ * Both are per-device and neither is sent to the server: the API stores
+ * kilograms and knows nothing about rest timers. So a phone and a borrowed
+ * tablet can disagree, and nothing has to reconcile them - which is also why
+ * they live in AsyncStorage rather than on the user record.
+ *
+ * The unit row shows a worked example rather than just "kg / lb", because the
+ * question a user actually has is "what will my numbers look like", and 100 kg
+ * reading as 220.5 lb answers it in one line.
+ */
+function WorkoutPreferences(): React.ReactElement {
+  const { unit, restSeconds, setUnit, setRestSeconds } = useSettings();
+
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardLabel}>Weight unit</Text>
+      <View style={styles.chipRow}>
+        {(['kg', 'lb'] as WeightUnit[]).map((option) => (
+          <Chip
+            key={option}
+            label={UNIT_LABELS[option]}
+            selected={unit === option}
+            onPress={() => setUnit(option)}
+          />
+        ))}
+      </View>
+      <Text style={styles.cardHint}>
+        Everything is stored in kilograms; this only changes what you see and
+        type. 100 kg shows as {formatWeight(100, unit)}.
+      </Text>
+
+      <View style={styles.divider} />
+
+      <Text style={styles.cardLabel}>Rest timer</Text>
+      <View style={styles.chipRow}>
+        {REST_PRESETS.map((preset) => (
+          <Chip
+            key={preset}
+            label={formatClock(preset)}
+            selected={restSeconds === preset}
+            onPress={() => setRestSeconds(preset as RestSeconds)}
+          />
+        ))}
+      </View>
+      <Text style={styles.cardHint}>
+        Starts automatically after a working set. Warm-ups do not start it.
+      </Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   content: {
     paddingTop: spacing.lg,
     paddingBottom: spacing.xxxl,
     gap: spacing.lg,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    paddingTop: spacing.xs,
+  },
+  cardHint: {
+    ...typography.caption,
+    color: colors.textFaint,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: colors.border,
+    marginVertical: spacing.sm,
   },
   title: {
     ...typography.title,
