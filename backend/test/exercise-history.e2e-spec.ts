@@ -208,50 +208,64 @@ describe('Exercise history (e2e)', () => {
       .expect(201);
     customId = custom.body.id as string;
 
-    // Three finished bench sessions, oldest first, plus squats in the middle
-    // one so the per-exercise filter has something to exclude.
-    session1 = await doWorkout(userA, { splitDayId: pushDayId }, [
-      { exerciseId: bench, weight: 20, reps: 10, isWarmup: true },
-      { exerciseId: bench, weight: 60, reps: 8 },
-      { exerciseId: bench, weight: 60, reps: 7 },
-    ]);
-    session2 = await doWorkout(userA, { splitDayId: pushDayId }, [
-      { exerciseId: bench, weight: 65, reps: 8, rpe: 8 },
-      { exerciseId: squat, weight: 100, reps: 5 },
-    ]);
-    session3 = await doWorkout(userA, {}, [
-      { exerciseId: bench, weight: 70, reps: 5 },
-      { exerciseId: bench, weight: 70, reps: 6 },
-    ]);
+    /**
+     * A's workouts and B's are built **concurrently**, because they belong to
+     * different users and nothing in one depends on the other. A's own chain
+     * stays sequential: "one active session per user" is a service rule, so
+     * two of A's workouts at once would 409.
+     *
+     * This hook makes about forty round trips to a free Supabase instance
+     * while nine other suites are doing the same, and the house rule for a
+     * slow hook is to parallelise what is independent rather than to raise
+     * the timeout again.
+     */
+    await Promise.all([
+      (async () => {
+        // Three finished bench sessions, oldest first, plus squats in the
+        // middle one so the per-exercise filter has something to exclude.
+        session1 = await doWorkout(userA, { splitDayId: pushDayId }, [
+          { exerciseId: bench, weight: 20, reps: 10, isWarmup: true },
+          { exerciseId: bench, weight: 60, reps: 8 },
+          { exerciseId: bench, weight: 60, reps: 7 },
+        ]);
+        session2 = await doWorkout(userA, { splitDayId: pushDayId }, [
+          { exerciseId: bench, weight: 65, reps: 8, rpe: 8 },
+          { exerciseId: squat, weight: 100, reps: 5 },
+        ]);
+        session3 = await doWorkout(userA, {}, [
+          { exerciseId: bench, weight: 70, reps: 5 },
+          { exerciseId: bench, weight: 70, reps: 6 },
+        ]);
 
-    // Warm-ups only: a session, but not a performance of the curl.
-    await doWorkout(userA, {}, [
-      { exerciseId: curl, weight: 15, reps: 12, isWarmup: true },
+        // Warm-ups only: a session, but not a performance of the curl.
+        await doWorkout(userA, {}, [
+          { exerciseId: curl, weight: 15, reps: 12, isWarmup: true },
+        ]);
+
+        // A custom exercise that is used and then deleted, i.e. archived. Its
+        // history has to survive that, which is what archiving exists for.
+        const archived = await request(app.getHttpServer())
+          .post('/exercises')
+          .set(asUser(userA))
+          .send({
+            name: `Nautilus Press ${stamp}`,
+            muscleGroup: 'CHEST',
+            equipment: 'MACHINE',
+          })
+          .expect(201);
+        archivedId = archived.body.id as string;
+
+        await doWorkout(userA, {}, [
+          { exerciseId: archivedId, weight: 50, reps: 10 },
+        ]);
+        await request(app.getHttpServer())
+          .delete(`/exercises/${archivedId}`)
+          .set(asUser(userA))
+          .expect(204);
+      })(),
+      // B's own bench work, which must never appear in A's history.
+      doWorkout(userB, {}, [{ exerciseId: bench, weight: 200, reps: 1 }]),
     ]);
-
-    // A custom exercise that is used and then deleted, i.e. archived. Its
-    // history has to survive that, which is the case archiving exists for.
-    const archived = await request(app.getHttpServer())
-      .post('/exercises')
-      .set(asUser(userA))
-      .send({
-        name: `Nautilus Press ${stamp}`,
-        muscleGroup: 'CHEST',
-        equipment: 'MACHINE',
-      })
-      .expect(201);
-    archivedId = archived.body.id as string;
-
-    await doWorkout(userA, {}, [
-      { exerciseId: archivedId, weight: 50, reps: 10 },
-    ]);
-    await request(app.getHttpServer())
-      .delete(`/exercises/${archivedId}`)
-      .set(asUser(userA))
-      .expect(204);
-
-    // B's own bench work, which must never appear in A's history.
-    await doWorkout(userB, {}, [{ exerciseId: bench, weight: 200, reps: 1 }]);
 
     // Still running, and started last so every setup workout above could run:
     // one active session per user is enforced by the service.
