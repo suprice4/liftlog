@@ -7,11 +7,13 @@ import { colors, MIN_TOUCH_SIZE, typography } from '@/theme';
  *
  * Workout first because that is what the app is opened for, Splits second
  * because that is what a workout starts from, History third, Settings last.
- * Workout is still a placeholder (Task 9c) and so is History (9d).
+ * History is still a placeholder (Task 9d).
  *
- * `splits` is a folder with its own `_layout.tsx`, so that tab holds a whole
- * navigation stack - list, detail, templates, picker - while the tab bar stays
- * put. In web-React terms the Tabs navigator is the outer `<Routes>` and each
+ * Both `(workout)` and `splits` are folders with their own `_layout.tsx`, so
+ * those tabs hold whole navigation stacks while the tab bar stays put. The
+ * difference is the parentheses: `(workout)` is a *group*, invisible in the
+ * URL, so its index stays at `/` - which is where the auth guard redirects -
+ * while `splits` is a real path segment. In web-React terms the Tabs navigator is the outer `<Routes>` and each
  * tab can own a nested one; unlike the web, each tab keeps its own history, so
  * switching away from a split and back returns to that split rather than to
  * the list.
@@ -45,7 +47,7 @@ export default function AppLayout(): React.ReactElement {
       }}
     >
       <Tabs.Screen
-        name="index"
+        name="(workout)"
         options={{
           title: 'Workout',
           tabBarIcon: ({ focused, size }) => (
