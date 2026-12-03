@@ -223,3 +223,24 @@ the bugs actually were.
 - **Everything is Expo Go compatible.** No library here requires custom native
   code, so no development build is needed. Anything that would is flagged
   before it is added.
+
+## Known limitations
+
+- **An added-but-unlogged exercise does not survive the app being killed.** A
+  session's exercises are derived from its logged sets, so an exercise you
+  added and have not lifted yet exists only on the device
+  (`src/workout/added-exercises.ts`). It survives navigation and refetches,
+  but not a cold start. Logging one set makes it real.
+- **Queued sets do not survive the app being killed either.** A set logged
+  offline is a paused mutation in TanStack Query's in-memory mutation cache.
+  It resumes on reconnect even if the workout screen has been closed, but a
+  force-quit loses it. The fix is a persisted mutation cache, which is not
+  done.
+- **A set that fails outright is not retried forever.** After three attempts
+  it appears in the "A set did not save" banner with Retry and Discard, and
+  stays there until you deal with it. Retry re-sends the original
+  client-generated id, so it can never create a duplicate.
+- **One active session per user** is enforced by the service, not by a
+  database constraint.
+- **No push notifications.** The rest timer uses a local notification, which
+  Expo Go supports; remote push does not work there.

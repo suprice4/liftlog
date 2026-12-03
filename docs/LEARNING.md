@@ -3168,3 +3168,144 @@ than leaving a gap.
 - *What is in `main.jsbundle`, and how would you prove the app does not need a
   dev server?*
 - *Why does the login survive a weekly re-sign but not a change of Apple ID?*
+
+## Task 9e.1 - Derived state, client state, and the thing in between
+
+The first real bug found by using the sideloaded app in a gym. Two symptoms:
+
+- adding an exercise to a **freestyle** workout did nothing at all, online;
+- sets logged offline in that workout "showed pending" and were then gone.
+
+### The data model, and the gap it leaves
+
+A session has no session-exercise table, on purpose. Its exercises *are* its
+sets: `toSessionDetailView` groups the `SetLog` rows by exercise and returns
+that. So "which exercises are in this workout" is **derived state**, and an
+exercise you opened but did not lift leaves no trace - which is the behaviour
+you want.
+
+The gap is the interval between "added" and "first set logged". In that window
+the exercise exists only on the device. Task 9c knew this and kept a list of
+added exercise **ids** in `useState`. The ids were the mistake:
+
+```ts
+for (const id of addedExerciseIds) {
+  const entry = logged.get(id);   // logged = Map built from session.exercises
+  if (!entry) continue;           // ← always true for an unlogged exercise
+  ...
+}
+```
+
+`logged` is built from the server's `session.exercises`, which by definition
+cannot contain an exercise with no sets. So the branch meant to render a
+freshly added exercise could never fire. On a split day the `plan` supplied
+the object and the card appeared anyway, which is why PPL looked fine; a
+freestyle session has no plan, so every added exercise was dropped, the card
+never rendered, and there was no Log button to log it with.
+
+**The bug was in the test suite too, as an assertion:**
+
+```
+it('drops an added id with no exercise data behind it', () => {
+  expect(buildWorkoutCards(session(), ['ghost'])).toEqual([]);
+});
+```
+
+That reads as defensive programming. It is actually the bug written down and
+blessed - "the server has never heard of this exercise" is the *normal* state
+of a freshly added one, not an error. Worth remembering: a test can lock a bug
+in place just as firmly as it can catch one.
+
+### Why the architect's theory was wrong, and why that mattered
+
+The working theory was that a refetch (`refetchOnReconnect`,
+`refetchOnWindowFocus`, an invalidation) overwrote the client's list with
+server data that had none. Plausible - it is the classic version of this bug -
+and refuted in about ten minutes by reading `buildWorkoutCards` and then by a
+test that failed *before any refetch happened*. The card never existed, so
+nothing had to overwrite anything.
+
+That distinction changed the fix. A refetch-overwrite bug is fixed by moving
+the list somewhere a refetch cannot reach. This bug needed the list to carry
+**whole exercise objects** rather than ids, because the real problem was that
+the renderer had to ask the server for something only the client knew.
+
+### The fix: two sources, merged and de-duplicated
+
+`buildWorkoutCards(session, addedExercises)` now takes
+`SessionExerciseInfo[]`, and the three groups are:
+
+1. the plan, in plan order (split sessions);
+2. everything with sets, in first-logged order (from the server);
+3. locally added exercises not already covered by 1 or 2.
+
+The added list lives in `src/workout/added-exercises.ts`: a module-level
+`Map<sessionId, SessionExerciseInfo[]>` read through `useSyncExternalStore`,
+cleared when the workout is finished or discarded. Outside React, so a remount
+cannot lose it (opening an exercise's history and coming back used to wipe the
+list); outside the query cache, so a refetch cannot overwrite it. The
+architect's instinct about *where* to keep it was right even though the
+diagnosis was not.
+
+### The second half: an error nobody could see
+
+The offline symptom pointed at a different problem, and the honest answer is
+that I could not reproduce it as a separate fault - once a card exists, a set
+queued offline resumes and POSTs by itself, which `freestyle.test.tsx` proves
+without calling `resumePausedMutations` by hand. The likeliest explanation is
+that it was the same bug: no card, no set.
+
+But reading for it found a real defect next door. Sets were logged with
+
+```ts
+logSetMutation.mutate(input, { onError: showError });
+```
+
+Those per-call callbacks are attached to the **observer** that `useMutation`
+creates, not to the mutation. A mutation outliving its observer is the whole
+basis of offline queueing - so a set that failed after the screen unmounted
+reported its failure to a callback that no longer existed. Silent data loss,
+in the one case where the user is least able to notice.
+
+Both callbacks moved onto the mutation's own options, where they run wherever
+the mutation finishes, and a failure is written to a second store
+(`failed-sets.ts`) that the screen renders as a banner naming the lift and the
+numbers, with **Retry** and **Discard**. Retry re-sends the original
+`LogSetInput`, including the id minted on the first tap, so it cannot
+duplicate a set whose response was merely lost.
+
+### What I checked and did not change
+
+Two things I expected to be broken and proved were not, by reading query-core
+rather than guessing:
+
+- **A paused mutation is not garbage-collected when the screen unmounts.**
+  `Mutation.removeObserver` does call `scheduleGc()` unconditionally, which
+  looks alarming, but `optionalRemove` refuses to evict a mutation whose
+  status is `pending` - and a paused mutation is pending. I had already added
+  `gcTime: Infinity` with a confident comment about data loss before checking;
+  the check showed the comment was fiction, so the change came back out. A
+  test now pins the behaviour, with a real delay between unmount and
+  reconnect, because without the delay the test wins the race by accident and
+  proves nothing.
+- **`setMutationDefaults` is not needed for resumption.** A mutation stores
+  its own `mutationFn`, so `resumePausedMutations` can replay it with no
+  component mounted. Defaults registered on the client matter when mutations
+  are *rehydrated* from a persister after the app is killed - which this app
+  does not do, and which stays on the limitations list.
+
+The past-session screen (`app/(app)/history/[sessionId].tsx`) has no version
+of this bug: it renders `data.exercises` directly and has no add-exercise
+flow, which is correct - a finished workout's exercises really are its sets.
+
+### Questions I should be able to answer
+
+- *What is derived state, and where does this app derive a session's exercise
+  list from?*
+- *Why did the same code work on a split day and fail on a freestyle workout?*
+- *How can a passing test suite contain the bug?*
+- *Where do `mutate(vars, { onError })` callbacks live, and when do they never
+  run?*
+- *Why can Retry on a failed set never create a duplicate?*
+- *What is the difference between a mutation being paused and being garbage
+  collected?*
