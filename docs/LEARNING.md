@@ -2608,3 +2608,181 @@ usually better than remembering to invalidate.
   happens if the user force-quits the app?*
 - *When do you write a mutation's response into the cache, and when do you
   invalidate instead?*
+
+## Task 9d - History, and the polish pass
+
+### An infinite query, and how it maps onto a cursor
+
+A `useQuery` holds one value per key. A `useInfiniteQuery` holds a *list* of
+pages under one key, plus the parameter each page was fetched with:
+
+```
+{ pages: [page1, page2, ...], pageParams: [undefined, cursor1, ...] }
+```
+
+Three options wire it to the API:
+
+- `initialPageParam` - what to send for the first page. `undefined` here,
+  because `GET /sessions` with no cursor means "from the newest".
+- `queryFn({ pageParam })` - fetch *that* page; the parameter is the cursor.
+- `getNextPageParam(lastPage)` - read the next cursor out of the page that
+  just arrived, or return nullish to say there is no next page.
+
+The backend already returns exactly that shape - `nextCursor` is a string
+while more rows exist and `null` on the last page - so `getNextPageParam` is
+one field read and `hasNextPage` falls out of it. Nothing in the screen tracks
+a cursor, an offset or a page number; `fetchNextPage()` is the whole API.
+
+The one guard that is **not** defensive: `onEndReached` fires repeatedly while
+the user sits at the bottom of a list, so without
+`if (hasNextPage && !isFetchingNextPage)` a fast flick sends three requests
+with the same cursor and renders the same page three times.
+
+### Invalidating precisely, when the thing that changed is not what is cached
+
+Correcting a weight in a *past* workout is the most interesting cache problem
+in this app, because it changes four things that are cached in three different
+shapes:
+
+1. that session's detail - a plain key,
+2. the history list - an infinite query, one key holding every page,
+3. that lift's own history - a per-exercise key,
+4. **"last time" for that lift** - which is cached per *batch* of exercise ids.
+
+The fourth has no key to invalidate. `queryKeys.lastPerformance` builds its key
+from the whole sorted id list, because the workout screen asks for six lifts at
+once, so there is no entry for "bench" on its own. The answer is
+`invalidateQueries({ predicate })`: any cached batch whose id list contains the
+edited exercise is stale, and every other batch is left alone. The key-matching
+is a pure function with its own test, including the case that makes it exact -
+the ids are joined with commas, so a naive `includes` would match one id that
+is a prefix of another.
+
+The lazy alternative is `invalidateQueries({ queryKey: ['exercises'] })`, which
+also works and also throws away the exercise library and every other batch. On
+a sleeping free instance that is several visible seconds.
+
+One thing worth knowing: **invalidating a key that is not in the cache does
+nothing at all.** It does not create a placeholder, so a test asserting
+`isInvalidated` on an unseeded key reads `undefined` forever. And invalidating
+a query a mounted screen is *observing* refetches it immediately and clears the
+flag - so the assertion for that one is "a second request went out", not
+"it is marked stale".
+
+### Four states, not one
+
+Every list screen now shows one of four things, and each is a shared component:
+
+- **Loading: skeletons, not a spinner.** A spinner says "something is happening
+  somewhere". A skeleton says what is coming and how much of it, and because it
+  occupies the same space, the content does not jump when it lands. A spinner
+  is still right for the *footer* of a list that is already on screen, where
+  there is no shape to promise.
+- **Empty: a sentence and the next action.** "No workouts yet" is a dead end;
+  "No workouts yet - start one" is onboarding. An empty state is often the
+  first thing a new user sees.
+- **Error: what happened, a Retry, and the request id on a 5xx.** The id looks
+  like noise, but it is the one string that finds the request in the backend's
+  pino logs, and this app's user is also its on-call engineer. On a 4xx it is
+  omitted: the client asked for something impossible and the id adds nothing.
+- **Offline**, which was a genuine bug rather than a flourish. TanStack Query's
+  default `networkMode: 'online'` does not *fail* a query when the device is
+  offline - it **pauses** it. `status` stays `pending` and `fetchStatus`
+  becomes `paused`, so a screen that only checks `isPending` shows its
+  skeletons forever with no explanation. `isPaused` is that pair, and it is now
+  checked before `isPending` on every list screen.
+
+### One screen, two tabs
+
+The exercise-history screen is reachable from a workout card and from a past
+session. In expo-router a route *is* a file, and a file can only sit in one
+stack, so the screen lives in `src/` as a component and each tab has a
+three-line route file that renders it. Each tab then keeps its own back
+history, which is the behaviour a native app is expected to have: wandering
+into a lift's history from the Workout tab and switching to History and back
+returns to where you were in each.
+
+The other expo-router detail that bit: a **dynamic** href has to be passed in
+the object form - `{ pathname: '/history/[sessionId]', params: { sessionId } }`
+- not as a template string. The typed-route checker validates the *pattern*
+plus its parameters, so the object form is what proves the parameter name
+matches the route; a template string is just a string that happens to look
+right. `npm run gen:routes` caught both of mine.
+
+### Screen tests, finally
+
+The rule in this project has been: extract the logic into a pure function and
+test that; add a testing library when something is genuinely not extractable.
+The History list crossed that line - "skeleton, then rows, then a second page
+on scroll" is behaviour, not a calculation - so
+`@testing-library/react-native` is now a dev dependency.
+
+The client is mocked at the module boundary, so the query hooks, the paging,
+the month grouping and the rows are all the real implementation and only the
+transport is fake. Three things were worth learning:
+
+- **RNTL 14 made `render` and `fireEvent` async.** The version for React 19
+  wraps them in an async `act()` so effects and resolved promises flush before
+  control returns. A forgotten `await` gives "`render` function has not been
+  called" - a message that points nowhere near the cause, because the real
+  problem is that `render` returned a Promise.
+- **Because `render` flushes microtasks, an already-resolved mock has already
+  painted** by the time the first assertion runs: the loading state is
+  untestable, not absent. Holding the request open with a promise you resolve
+  by hand is what makes "skeleton, then content" an actual sequence.
+- **A settled mutation schedules a five-minute garbage-collection timer**, and
+  Jest waits for the event loop to drain before exiting. One suite took **five
+  minutes** to do five seconds of work. `gcTime: 0` for mutations in the test
+  client, plus an `afterEach` that clears every client the helper created,
+  took it to 5.2 seconds. Same lesson as Task 9c, met from a new direction:
+  "the tests pass" and "the test process is clean" are different claims.
+
+### The backend endpoint, and why it matched an existing definition
+
+`GET /exercises/:id/history` could have been defined slightly differently -
+include unfinished sessions, or count a session where the lift was only warmed
+up. It does neither, because "last time" already made those choices, and the
+first row of the history screen *is* the session "last time" reports. Two
+endpoints answering the same question differently is the kind of inconsistency
+a user notices and cannot explain, so an e2e test now pins them to each other.
+
+It also reuses the session cursor rather than defining a second one. Same sort
+key, same helpers, same meaning - one paging helper on the client covers both.
+
+The per-session `volumeKg` and `topSet` are there for Phase 2: those are the
+two series a progress chart plots, so the chart will page through this endpoint
+rather than needing one of its own.
+
+### Smaller things
+
+- **The icon is a script.** There is no image library on this machine, and
+  adding a native one to an Expo app for five one-off PNGs would be a poor
+  trade - Node's `zlib` plus a CRC table is all a PNG needs. The payoff is that
+  the mark is geometry: it re-renders at any size, recolours from the theme,
+  and shows up in a diff.
+- **`.gitattributes` with `eol=lf`.** Prettier formats with LF and
+  `prettier --check` is part of lint, while git's autocrlf hands Windows a CRLF
+  working tree - so lint failed after any checkout for reasons unrelated to the
+  code. Worth fixing at the cause rather than with `endOfLine: "auto"`.
+- **Haptics are one module with one `catch`.** Every call can reject - haptics
+  switched off, a simulator - and an unhandled rejection in a release build is
+  a real crash for a cosmetic feature. Naming them by meaning (`hapticLogged`,
+  `hapticDeleted`) rather than by waveform also keeps them consistent: a logged
+  set is a light impact because it fires dozens of times a session, finishing
+  is a success notification because it happens once.
+- **Dynamic Type works because nothing has a fixed height.** Every row uses
+  `minHeight`, no `Text` sets `allowFontScaling={false}`, and the one line that
+  was clamped to one line is now clamped to two.
+
+### Interview questions this answers
+
+- *How does cursor pagination on the server become infinite scroll on the
+  client, and who owns the cursor?*
+- *You edit a record on screen A. Screen B derives something from it. How do
+  you decide what to refetch?*
+- *A query is cached under a key built from a batch of ids. How do you
+  invalidate it for one id?*
+- *What does your app show while a request cannot even be attempted?*
+- *When is a skeleton better than a spinner, and when is it worse?*
+- *Your test suite passes in four seconds but the command takes five minutes.
+  What is happening?*
