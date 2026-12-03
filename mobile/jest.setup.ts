@@ -17,3 +17,27 @@ jest.mock('expo-secure-store', () => {
     __store: store,
   };
 });
+
+/**
+ * NetInfo is a native module too, and it does something the others do not: on
+ * import it can start a self-rescheduling `setTimeout` chain that polls
+ * internet reachability. Nothing in Node clears that timer, and a leaked timer
+ * is what makes Jest finish a run and then sit there instead of exiting. It is
+ * mocked so that no suite reaching `query-client.ts` depends on native
+ * networking or leaves that poll behind.
+ *
+ * The mock returns an unsubscribe function from addEventListener, because
+ * `startOnlineTracking` passes that through to TanStack Query's
+ * `onlineManager`, and a listener that returns undefined would blow up there.
+ */
+jest.mock('@react-native-community/netinfo', () => ({
+  __esModule: true,
+  default: {
+    addEventListener: jest.fn(() => () => {}),
+    fetch: jest.fn(async () => ({
+      isConnected: true,
+      isInternetReachable: true,
+    })),
+    configure: jest.fn(),
+  },
+}));

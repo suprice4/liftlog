@@ -1,4 +1,9 @@
-import { focusManager, QueryClient } from '@tanstack/react-query';
+import NetInfo from '@react-native-community/netinfo';
+import {
+  focusManager,
+  onlineManager,
+  QueryClient,
+} from '@tanstack/react-query';
 import { AppState, type AppStateStatus } from 'react-native';
 import { ApiError } from './errors';
 
@@ -56,6 +61,10 @@ export const queryClient = new QueryClient({
        * have succeeded, and a blind retry would log the set twice. Task 7
        * added client-generated set ids precisely so that retrying can be made
        * safe *explicitly*, per endpoint - not as a global default.
+       *
+       * `useLogSet` is the one mutation that overrides this, because it sends
+       * a client-generated primary key and the server answers a replay with
+       * 200 instead of creating a second row. Nothing else may.
        */
       retry: 0,
     },
@@ -77,6 +86,35 @@ export function startAppFocusTracking(): () => void {
 }
 
 /**
+ * Wire TanStack Query's idea of "online" to the device's.
+ *
+ * Without this, `onlineManager` assumes the app is always online - the gap
+ * left open at the end of Task 9a. Two things depend on it:
+ *
+ * - a mutation with the default `networkMode: 'online'` **pauses** instead of
+ *   failing while offline, and resumes when connectivity returns. That is what
+ *   turns "log a set in the basement" from an error into a delay.
+ * - queries do not fire doomed requests, and refetch on reconnect.
+ *
+ * `isInternetReachable` is the field that matters, not `isConnected`: gym and
+ * hotel wifi routinely associate and then go nowhere, and `isConnected` is
+ * true for exactly that case. It is `null` while NetInfo is still probing, and
+ * null is treated as online - being optimistic for a second is better than
+ * pausing a set the user just logged on a perfectly good connection.
+ *
+ * Unlike startAppFocusTracking there is nothing to unsubscribe: TanStack
+ * Query owns the listener and replaces it if this is called again, so the
+ * NetInfo subscription below is torn down by the manager itself.
+ */
+export function startOnlineTracking(): void {
+  onlineManager.setEventListener((setOnline) =>
+    NetInfo.addEventListener((state) => {
+      setOnline(state.isInternetReachable ?? state.isConnected ?? true);
+    }),
+  );
+}
+
+/**
  * Query keys in one place, so an invalidation after a mutation cannot miss by
  * a typo. The array form is hierarchical: invalidating ['exercises'] also
  * invalidates ['exercises', 'list', ...].
@@ -91,4 +129,21 @@ export const queryKeys = {
   /** One split's whole tree. Separate from the list so a day rename does not
    *  refetch every summary, and a rename does not refetch every tree. */
   splitDetail: (splitId: string) => ['splits', 'detail', splitId] as const,
+  sessions: ['sessions'] as const,
+  /** The one in-progress session, or null. Polled on focus. */
+  sessionActive: () => ['sessions', 'active'] as const,
+  sessionDetail: (sessionId: string) =>
+    ['sessions', 'detail', sessionId] as const,
+  sessionHistory: () => ['sessions', 'history'] as const,
+  /**
+   * "Last time" for a set of exercises. The ids are part of the key *sorted*,
+   * so the same batch requested in a different order is one cache entry rather
+   * than two.
+   */
+  lastPerformance: (exerciseIds: readonly string[]) =>
+    [
+      'exercises',
+      'last-performance',
+      [...exerciseIds].sort().join(','),
+    ] as const,
 };

@@ -3,10 +3,15 @@ import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { queryClient, startAppFocusTracking } from '@/api/query-client';
+import {
+  queryClient,
+  startAppFocusTracking,
+  startOnlineTracking,
+} from '@/api/query-client';
 import { AuthProvider, useAuth } from '@/auth/auth-context';
 import { resolveRedirect } from '@/auth/redirect';
 import { ServerGate } from '@/components/server-gate';
+import { SettingsProvider } from '@/settings/settings-context';
 import { hideSplashOnce } from '@/splash';
 import { colors } from '@/theme';
 
@@ -23,14 +28,25 @@ export default function RootLayout(): React.ReactElement {
   // went stale while the phone was in a pocket refetches on return.
   useEffect(() => startAppFocusTracking(), []);
 
+  // And when it is online, which is what lets a set logged in a basement
+  // pause instead of failing, and resume when the signal comes back.
+  useEffect(() => {
+    startOnlineTracking();
+  }, []);
+
   return (
     <SafeAreaProvider>
       <StatusBar style="light" />
       <QueryClientProvider client={queryClient}>
         <AuthProvider>
-          <ServerGate>
-            <RootNavigator />
-          </ServerGate>
+          {/* Unit and rest-timer preferences. Below the query client because
+              nothing it holds is server state, above the navigator because
+              every screen reads the unit. */}
+          <SettingsProvider>
+            <ServerGate>
+              <RootNavigator />
+            </ServerGate>
+          </SettingsProvider>
         </AuthProvider>
       </QueryClientProvider>
     </SafeAreaProvider>

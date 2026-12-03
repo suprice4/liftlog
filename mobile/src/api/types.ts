@@ -29,3 +29,21 @@ export type CreateSplitDayEntry =
 export type UpdateEntryBody =
   components['schemas']['UpdateSplitDayExerciseDto'];
 export type CreateExerciseBody = components['schemas']['CreateExerciseDto'];
+
+export type SessionDetail = components['schemas']['SessionDetailResponseDto'];
+export type SessionSummary = components['schemas']['SessionSummaryResponseDto'];
+export type SessionPage = components['schemas']['SessionPageResponseDto'];
+export type SessionSet = components['schemas']['SessionSetResponseDto'];
+export type SessionExerciseInfo =
+  components['schemas']['SessionExerciseInfoDto'];
+export type CreateSetBody = components['schemas']['CreateSetDto'];
+export type UpdateSetBody = components['schemas']['UpdateSetDto'];
+/**
+ * 1-10 in 0.5 steps, as the backend's enum. Taken from the DTO rather than
+ * written out, so the app cannot drift from the server's allowed values.
+ */
+export type Rpe = NonNullable<CreateSetBody['rpe']>;
+export type LastPerformance = NonNullable<
+  components['schemas']['LastPerformanceItemDto']['lastPerformance']
+>;
+export type LastPerformanceSet = components['schemas']['LastPerformanceSetDto'];
