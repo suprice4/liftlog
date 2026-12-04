@@ -61,7 +61,7 @@
     "@types/node": "^24.0.0",
     "@types/supertest": "^7.0.0",
     "jest": "^30.0.0",
-    "oxlint": "^1.95.0",
+    "oxlint": "^1.96.0",
     "prettier": "^3.10.1",
     "prisma": "7.10.1",
     "source-map-support": "^0.5.21",
