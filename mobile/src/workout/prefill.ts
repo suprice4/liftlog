@@ -1,4 +1,5 @@
 import type { LastPerformance, SessionSet } from '@/api/types';
+import type { ProgressionSuggestion } from '@/coach/progression';
 
 /**
  * What the weight and reps fields start on when you walk up to the bar.
@@ -7,18 +8,34 @@ import type { LastPerformance, SessionSet } from '@/api/types';
  * should be one tap, and it is one tap only if the fields already hold what
  * you are about to do. The order of preference:
  *
- *   1. **The last set you logged for this exercise in this session.** Mid-
- *      workout, the next set is almost always the same as the last one.
- *   2. **Last time's working set in the same position.** Starting the first
+ *   0. **An unfinished warm-up ramp.** If the last thing logged was a warm-up,
+ *      carry it forward whatever else says - the next row is still part of the
+ *      ramp, and jumping the field to the working weight mid-ramp fights the
+ *      user.
+ *   1. **The coach's suggestion for this set**, when there is one.
+ *   2. **The last set you logged for this exercise in this session.** Mid-
+ *      workout, the next set is otherwise almost always the same as the last.
+ *   3. **Last time's working set in the same position.** Starting the first
  *      set of an exercise, the useful default is what you opened with last
- *      time - the app is a log, not a coach, so it does not add weight for
- *      you.
- *   3. **Nothing.** First time doing the lift; an empty field is honest.
+ *      time.
+ *   4. **Nothing.** First time doing the lift; an empty field is honest.
  *
- * Warm-ups are included in rule 1 (you did just lift that, and the next set
- * being a jump is normal) but excluded from rule 2, where the question is
+ * Warm-ups are included in rules 0 and 2 (you did just lift that, and the next
+ * set being a jump is normal) but excluded from rule 3, where the question is
  * "what is my working weight for set n", and a 20 kg bar warm-up is a terrible
  * answer to it.
+ *
+ * **Rule 1 is a reversal, and a deliberate one.** This module used to say that
+ * "the app is a log, not a coach, so it does not add weight for you", and
+ * ranked last time's numbers above any advice. That was the right stance while
+ * there was no coach. With one, a suggestion the user has to retype is just
+ * advice, and a suggestion already in the field is one tap - which is the
+ * entire value of computing it. The suggestion is still only ever a starting
+ * value in an editable field; nothing is logged without a tap.
+ *
+ * The lower rules still carry real weight, because the coach returns null more
+ * often than it appears to: a lift with no history at all, and every set past
+ * the end of last time's working sets.
  */
 
 export interface Prefill {
@@ -30,21 +47,38 @@ export interface Prefill {
 export function prefillForNextSet({
   setsThisSession,
   lastPerformance,
+  suggestion = null,
 }: {
   /** Every set logged for this exercise in this session, in setNumber order. */
   setsThisSession: readonly SessionSet[];
   /** The batch endpoint's answer for this exercise, or null for a first time. */
   lastPerformance: LastPerformance | null;
+  /**
+   * The coach's suggestion for this set, when it has one. Optional so that a
+   * caller with no coach - and every existing test - keeps the old ladder.
+   */
+  suggestion?: ProgressionSuggestion | null;
 }): Prefill | null {
-  // 1. Carry the last set forward.
   const previous = setsThisSession.at(-1);
+
+  // 0. Mid-ramp: the next row belongs to the warm-up, not the working set.
+  if (previous?.isWarmup) {
+    return { weightKg: previous.weight, reps: previous.reps };
+  }
+
+  // 1. The coach, when it has something to say about this set.
+  if (suggestion) {
+    return { weightKg: suggestion.weightKg, reps: suggestion.targetReps };
+  }
+
+  // 2. Carry the last set forward.
   if (previous) {
     return { weightKg: previous.weight, reps: previous.reps };
   }
 
   if (!lastPerformance) return null;
 
-  // 2. Last time's working set in this position. `setsThisSession` is empty
+  // 3. Last time's working set in this position. `setsThisSession` is empty
   //    here, so the position is always the first working set - but the
   //    expression is written in terms of the count so the rule still reads
   //    correctly, and still holds if rule 1 is ever narrowed to working sets.

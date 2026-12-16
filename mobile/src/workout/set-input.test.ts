@@ -1,3 +1,4 @@
+import { setInputKey } from './set-input-row';
 import { parseDecimal, parseWhole, validateSetInput } from './set-input';
 
 describe('validateSetInput', () => {
@@ -86,5 +87,75 @@ describe('parseWhole', () => {
     expect(parseWhole('8.5')).toBeNull();
     expect(parseWhole('-1')).toBeNull();
     expect(parseWhole('')).toBeNull();
+  });
+});
+
+/**
+ * The key has to change when the *prefill* changes, not only when a set is
+ * logged.
+ *
+ * "Last time" arrives from a batch query, so on the first render of a card it
+ * is often still pending: the coach has no suggestion yet and the field seeds
+ * empty. When the batch resolves the suggestion appears, but `setCount` has
+ * not moved - so without the prefill in the key the row never remounts and
+ * the user stares at an empty field with advice printed directly above it.
+ *
+ * This is the remount-on-key approach the project already uses rather than
+ * syncing a prop into state in an effect, which loses what the user is typing
+ * when the prop lands late.
+ */
+describe('setInputKey with a prefill', () => {
+  const card = { exerciseId: 'bench', setCount: 0, unit: 'kg' as const };
+
+  it('changes when a suggestion arrives for an empty field', () => {
+    const pending = setInputKey({ ...card, prefill: null });
+    const resolved = setInputKey({
+      ...card,
+      prefill: { weightKg: 102.5, reps: 8 },
+    });
+
+    expect(pending).not.toBe(resolved);
+  });
+
+  it('changes when the suggested numbers change', () => {
+    expect(
+      setInputKey({ ...card, prefill: { weightKg: 100, reps: 8 } }),
+    ).not.toBe(setInputKey({ ...card, prefill: { weightKg: 102.5, reps: 8 } }));
+
+    expect(
+      setInputKey({ ...card, prefill: { weightKg: 100, reps: 8 } }),
+    ).not.toBe(setInputKey({ ...card, prefill: { weightKg: 100, reps: 9 } }));
+  });
+
+  it('is stable for the same prefill, so typing is not interrupted', () => {
+    // The important half: an unchanged suggestion must not remount the row on
+    // every render, or the field would clear itself as the user types.
+    expect(setInputKey({ ...card, prefill: { weightKg: 100, reps: 8 } })).toBe(
+      setInputKey({ ...card, prefill: { weightKg: 100, reps: 8 } }),
+    );
+  });
+
+  it('still changes when a set is logged', () => {
+    expect(
+      setInputKey({
+        ...card,
+        setCount: 0,
+        prefill: { weightKg: 100, reps: 8 },
+      }),
+    ).not.toBe(
+      setInputKey({
+        ...card,
+        setCount: 1,
+        prefill: { weightKg: 100, reps: 8 },
+      }),
+    );
+  });
+
+  it('still changes when the display unit changes', () => {
+    expect(
+      setInputKey({ ...card, unit: 'kg', prefill: { weightKg: 100, reps: 8 } }),
+    ).not.toBe(
+      setInputKey({ ...card, unit: 'lb', prefill: { weightKg: 100, reps: 8 } }),
+    );
   });
 });

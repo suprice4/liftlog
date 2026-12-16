@@ -227,12 +227,25 @@ export function setInputKey({
   exerciseId,
   setCount,
   unit,
+  prefill = null,
 }: {
   exerciseId: string;
   setCount: number;
   unit: WeightUnit;
+  /**
+   * The values the row would seed with. Part of the key because "last time"
+   * arrives from a batch query: on a card's first render the coach often has
+   * no suggestion yet and the field seeds empty, and when the batch resolves
+   * `setCount` has not moved - so without this the row would never remount
+   * and the field would stay empty with advice printed right above it.
+   *
+   * Stable for equal values, so an unchanged suggestion does not remount the
+   * row on every render and clear what the user is typing.
+   */
+  prefill?: Prefill | null;
 }): string {
-  return `${exerciseId}:${setCount}:${unit}`;
+  const seed = prefill ? `${prefill.weightKg}x${prefill.reps}` : 'empty';
+  return `${exerciseId}:${setCount}:${unit}:${seed}`;
 }
 
 const styles = StyleSheet.create({

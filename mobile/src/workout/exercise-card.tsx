@@ -73,6 +73,7 @@ export function ExerciseCard({
   const prefill = prefillForNextSet({
     setsThisSession: card.sets,
     lastPerformance,
+    suggestion: coach?.next ?? null,
   });
   const editing = card.sets.find((set) => set.id === editingSetId) ?? null;
 
@@ -192,12 +193,14 @@ export function ExerciseCard({
             />
           ) : (
             <SetInputRow
-              // Remounting on each logged set is what re-seeds the prefill;
-              // see the comment in set-input-row.tsx.
+              // Remounting is what re-seeds the prefill - on each logged set,
+              // and on a suggestion that arrives once "last time" resolves.
+              // See the comments in set-input-row.tsx.
               key={setInputKey({
                 exerciseId: card.exerciseId,
                 setCount: card.sets.length,
                 unit,
+                prefill,
               })}
               setNumber={nextSetNumber(card.sets)}
               prefill={prefill}
