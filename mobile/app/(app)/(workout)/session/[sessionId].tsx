@@ -42,6 +42,8 @@ import {
   useAddedExercises,
 } from '@/workout/added-exercises';
 import { buildWorkoutCards, cardExerciseIds } from '@/workout/cards';
+import { coachForCard } from '@/coach/coach';
+import type { WarmupSuggestion } from '@/coach/warmups';
 import { clearFailedSets, useFailedSets } from '@/workout/failed-sets';
 import { FailedSetsBanner } from '@/workout/failed-sets-banner';
 import { ExerciseCard } from '@/workout/exercise-card';
@@ -79,7 +81,8 @@ export default function ActiveSessionScreen(): React.ReactElement {
   const router = useRouter();
   const { sessionId } = useLocalSearchParams<{ sessionId: string }>();
   const id = sessionId ?? '';
-  const { unit, restSeconds } = useSettings();
+  const { unit, restSeconds, defaultRepRange, warmupSuggestions } =
+    useSettings();
 
   // expo-keep-awake holds an OS wake lock for as long as this component is
   // mounted and releases it on unmount - no cleanup to get wrong. It is one of
@@ -111,6 +114,27 @@ export default function ActiveSessionScreen(): React.ReactElement {
     startedAtMs: null,
     durationSeconds: restSeconds,
   });
+
+  /**
+   * Warm-up rows the user has waved away, per exercise.
+   *
+   * Screen state on purpose, and only for the life of this screen: a
+   * dismissal is an answer to "do you want this row now", not a preference
+   * worth persisting, and the rows disappear on their own once a working set
+   * is logged. Keyed by exercise so dismissing a bench warm-up does not hide
+   * the row on the next lift.
+   */
+  const [dismissedWarmups, setDismissedWarmups] = useState<
+    Record<string, readonly string[]>
+  >({});
+
+  const dismissWarmup = useCallback((exerciseId: string, key: string) => {
+    setDismissedWarmups((current) => {
+      const existing = current[exerciseId] ?? [];
+      if (existing.includes(key)) return current;
+      return { ...current, [exerciseId]: [...existing, key] };
+    });
+  }, []);
 
   const cards = useMemo(
     () => (session.data ? buildWorkoutCards(session.data, addedExercises) : []),
@@ -351,10 +375,28 @@ export default function ActiveSessionScreen(): React.ReactElement {
               key={card.exerciseId}
               card={card}
               lastPerformance={lastPerformance.data?.[card.exerciseId] ?? null}
+              coach={coachForCard({
+                card,
+                lastPerformance:
+                  lastPerformance.data?.[card.exerciseId] ?? null,
+                session: detail,
+                defaultRange: defaultRepRange,
+                unit,
+                warmupsEnabled: warmupSuggestions,
+                dismissedWarmupKeys: dismissedWarmups[card.exerciseId] ?? [],
+              })}
               unit={unit}
               busy={busy}
               pendingSetCount={pendingByExercise.get(card.exerciseId) ?? 0}
               onLog={(values) => logSet(card.exerciseId, values)}
+              onLogWarmup={(warmup: WarmupSuggestion) =>
+                logSet(card.exerciseId, {
+                  weightKg: warmup.weightKg,
+                  reps: warmup.reps,
+                  isWarmup: true,
+                })
+              }
+              onDismissWarmup={(key) => dismissWarmup(card.exerciseId, key)}
               onUpdateSet={(setId, changes) =>
                 updateSet.mutate({ setId, changes }, { onError: showError })
               }

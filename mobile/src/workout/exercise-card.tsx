@@ -6,10 +6,13 @@ import type {
   SessionSet,
   UpdateSetBody,
 } from '@/api/types';
+import type { CoachAdvice } from '@/coach/coach';
+import type { WarmupSuggestion } from '@/coach/warmups';
 import { type WeightUnit } from '@/settings/units';
 import { formatTarget } from '@/splits/targets';
 import { colors, radius, spacing, typography } from '@/theme';
 import type { WorkoutCard } from './cards';
+import { CoachPanel } from './coach-panel';
 import { describeProgress } from './cards';
 import { formatSetLine, summariseLastTime } from './last-time';
 import { prefillForNextSet, nextSetNumber } from './prefill';
@@ -28,16 +31,23 @@ import { SetInputRow, setInputKey } from './set-input-row';
 export function ExerciseCard({
   card,
   lastPerformance,
+  coach,
   unit,
   busy,
   pendingSetCount,
   onLog,
+  onLogWarmup,
+  onDismissWarmup,
   onUpdateSet,
   onDeleteSet,
   onOpenHistory,
 }: {
   card: WorkoutCard;
   lastPerformance: LastPerformance | null;
+  /** The coach's advice for this exercise, or null when it is switched off
+   *  entirely. A card with nothing to advise still renders; the panel is what
+   *  returns null. */
+  coach: CoachAdvice | null;
   unit: WeightUnit;
   busy: boolean;
   /** Sets logged on this card that the server has not confirmed yet. */
@@ -48,6 +58,8 @@ export function ExerciseCard({
     rpe?: Rpe;
     isWarmup: boolean;
   }) => void;
+  onLogWarmup: (warmup: WarmupSuggestion) => void;
+  onDismissWarmup: (key: string) => void;
   onUpdateSet: (setId: string, changes: UpdateSetBody) => void;
   onDeleteSet: (set: SessionSet) => void;
   /** Tapping the exercise's name opens its whole history. */
@@ -155,6 +167,16 @@ export function ExerciseCard({
                 />
               ))}
             </View>
+          ) : null}
+
+          {coach ? (
+            <CoachPanel
+              coach={coach}
+              unit={unit}
+              busy={busy}
+              onLogWarmup={onLogWarmup}
+              onDismissWarmup={onDismissWarmup}
+            />
           ) : null}
 
           {editing ? (
