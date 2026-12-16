@@ -1,13 +1,6 @@
 import { Link } from 'expo-router';
 import { useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Button } from '@/components/button';
 import { ErrorMessage } from '@/components/message';
 import { Screen } from '@/components/screen';
@@ -64,104 +57,98 @@ export default function RegisterScreen(): React.ReactElement {
 
   return (
     <Screen>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={styles.fill}
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
       >
-        <ScrollView
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
-        >
-          <View style={styles.header}>
-            <Text style={styles.brand}>Create an account</Text>
-            <Text style={styles.subtitle}>
-              Your splits, sessions and every set you log.
-            </Text>
-          </View>
+        <View style={styles.header}>
+          <Text style={styles.brand}>Create an account</Text>
+          <Text style={styles.subtitle}>
+            Your splits, sessions and every set you log.
+          </Text>
+        </View>
 
-          <View style={styles.form}>
-            <TextField
-              label="Email"
-              value={email}
-              onChangeText={setEmail}
-              onBlur={() =>
-                setErrors((prev) => ({
-                  ...prev,
-                  email: validateRegisterForm({ email, password, name }).email,
-                }))
-              }
-              error={errors.email}
-              autoCapitalize="none"
-              autoCorrect={false}
-              autoComplete="email"
-              textContentType="emailAddress"
-              keyboardType="email-address"
-              placeholder="you@example.com"
-              returnKeyType="next"
-              editable={!submitting}
-            />
+        <View style={styles.form}>
+          <TextField
+            label="Email"
+            value={email}
+            onChangeText={setEmail}
+            onBlur={() =>
+              setErrors((prev) => ({
+                ...prev,
+                email: validateRegisterForm({ email, password, name }).email,
+              }))
+            }
+            error={errors.email}
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="email"
+            textContentType="emailAddress"
+            keyboardType="email-address"
+            placeholder="you@example.com"
+            returnKeyType="next"
+            editable={!submitting}
+          />
 
-            <TextField
-              label="Password"
-              value={password}
-              onChangeText={setPassword}
-              onBlur={() =>
-                setErrors((prev) => ({
-                  ...prev,
-                  password: validateRegisterForm({ email, password, name })
-                    .password,
-                }))
-              }
-              error={errors.password}
-              hint={`At least ${PASSWORD_MIN_LENGTH} characters.`}
-              secureTextEntry
-              autoCapitalize="none"
-              // 'new-password' is what makes iOS offer to generate and save
-              // one in Keychain, rather than autofilling the existing entry.
-              autoComplete="new-password"
-              textContentType="newPassword"
-              placeholder="••••••••"
-              returnKeyType="next"
-              editable={!submitting}
-            />
+          <TextField
+            label="Password"
+            value={password}
+            onChangeText={setPassword}
+            onBlur={() =>
+              setErrors((prev) => ({
+                ...prev,
+                password: validateRegisterForm({ email, password, name })
+                  .password,
+              }))
+            }
+            error={errors.password}
+            hint={`At least ${PASSWORD_MIN_LENGTH} characters.`}
+            secureTextEntry
+            autoCapitalize="none"
+            // 'new-password' is what makes iOS offer to generate and save
+            // one in Keychain, rather than autofilling the existing entry.
+            autoComplete="new-password"
+            textContentType="newPassword"
+            placeholder="••••••••"
+            returnKeyType="next"
+            editable={!submitting}
+          />
 
-            <TextField
-              label="Name (optional)"
-              value={name}
-              onChangeText={setName}
-              error={errors.name}
-              hint="Only used to say hello."
-              autoComplete="name"
-              textContentType="givenName"
-              placeholder="Prince"
-              returnKeyType="go"
-              onSubmitEditing={() => void handleSubmit()}
-              editable={!submitting}
-            />
+          <TextField
+            label="Name (optional)"
+            value={name}
+            onChangeText={setName}
+            error={errors.name}
+            hint="Only used to say hello."
+            autoComplete="name"
+            textContentType="givenName"
+            placeholder="Prince"
+            returnKeyType="go"
+            onSubmitEditing={() => void handleSubmit()}
+            editable={!submitting}
+          />
 
-            <ErrorMessage error={submitError} />
+          <ErrorMessage error={submitError} />
 
-            <Button
-              label="Create account"
-              onPress={() => void handleSubmit()}
-              loading={submitting}
-            />
-          </View>
+          <Button
+            label="Create account"
+            onPress={() => void handleSubmit()}
+            loading={submitting}
+          />
+        </View>
 
-          <View style={styles.footer}>
-            <Text style={styles.footerText}>Already have an account?</Text>
-            <Link href="/login" style={styles.link}>
-              Log in
-            </Link>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+        <View style={styles.footer}>
+          <Text style={styles.footerText}>Already have an account?</Text>
+          <Link href="/login" style={styles.link}>
+            Log in
+          </Link>
+        </View>
+      </ScrollView>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  fill: { flex: 1 },
   content: {
     flexGrow: 1,
     justifyContent: 'center',

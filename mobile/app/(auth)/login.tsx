@@ -1,13 +1,6 @@
 import { Link } from 'expo-router';
 import { useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Button } from '@/components/button';
 import { ErrorMessage } from '@/components/message';
 import { Screen } from '@/components/screen';
@@ -56,82 +49,73 @@ export default function LoginScreen(): React.ReactElement {
 
   return (
     <Screen>
-      <KeyboardAvoidingView
-        // iOS slides the whole view up so the keyboard cannot cover the
-        // button; Android resizes the window itself, so 'height' is right
-        // there and 'padding' double-counts.
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={styles.fill}
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
       >
-        <ScrollView
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
-        >
-          <View style={styles.header}>
-            <Text style={styles.brand}>LiftLog</Text>
-            <Text style={styles.subtitle}>Log in to keep lifting.</Text>
-          </View>
+        <View style={styles.header}>
+          <Text style={styles.brand}>LiftLog</Text>
+          <Text style={styles.subtitle}>Log in to keep lifting.</Text>
+        </View>
 
-          <View style={styles.form}>
-            <TextField
-              label="Email"
-              value={email}
-              onChangeText={setEmail}
-              onBlur={() =>
-                setErrors((prev) => ({
-                  ...prev,
-                  email: validateLoginForm({ email, password }).email,
-                }))
-              }
-              error={errors.email}
-              autoCapitalize="none"
-              autoCorrect={false}
-              autoComplete="email"
-              textContentType="emailAddress"
-              keyboardType="email-address"
-              placeholder="you@example.com"
-              returnKeyType="next"
-              editable={!submitting}
-            />
+        <View style={styles.form}>
+          <TextField
+            label="Email"
+            value={email}
+            onChangeText={setEmail}
+            onBlur={() =>
+              setErrors((prev) => ({
+                ...prev,
+                email: validateLoginForm({ email, password }).email,
+              }))
+            }
+            error={errors.email}
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="email"
+            textContentType="emailAddress"
+            keyboardType="email-address"
+            placeholder="you@example.com"
+            returnKeyType="next"
+            editable={!submitting}
+          />
 
-            <TextField
-              label="Password"
-              value={password}
-              onChangeText={setPassword}
-              error={errors.password}
-              secureTextEntry
-              autoCapitalize="none"
-              autoComplete="current-password"
-              textContentType="password"
-              placeholder="••••••••"
-              returnKeyType="go"
-              onSubmitEditing={() => void handleSubmit()}
-              editable={!submitting}
-            />
+          <TextField
+            label="Password"
+            value={password}
+            onChangeText={setPassword}
+            error={errors.password}
+            secureTextEntry
+            autoCapitalize="none"
+            autoComplete="current-password"
+            textContentType="password"
+            placeholder="••••••••"
+            returnKeyType="go"
+            onSubmitEditing={() => void handleSubmit()}
+            editable={!submitting}
+          />
 
-            <ErrorMessage error={submitError} />
+          <ErrorMessage error={submitError} />
 
-            <Button
-              label="Log in"
-              onPress={() => void handleSubmit()}
-              loading={submitting}
-            />
-          </View>
+          <Button
+            label="Log in"
+            onPress={() => void handleSubmit()}
+            loading={submitting}
+          />
+        </View>
 
-          <View style={styles.footer}>
-            <Text style={styles.footerText}>No account yet?</Text>
-            <Link href="/register" style={styles.link}>
-              Create one
-            </Link>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+        <View style={styles.footer}>
+          <Text style={styles.footerText}>No account yet?</Text>
+          <Link href="/register" style={styles.link}>
+            Create one
+          </Link>
+        </View>
+      </ScrollView>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  fill: { flex: 1 },
   content: {
     flexGrow: 1,
     justifyContent: 'center',

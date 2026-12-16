@@ -3309,3 +3309,127 @@ flow, which is correct - a finished workout's exercises really are its sets.
 - *Why can Retry on a failed set never create a duplicate?*
 - *What is the difference between a mutation being paused and being garbage
   collected?*
+
+## Task 10 (R1) - The keyboard, and a comment that was the bug
+
+The Android test pass started before the phone arrived, by reading the code
+for things iOS had been hiding. The first finding was the biggest, and it was
+sitting in a comment that explained itself confidently and wrongly.
+
+### The idiom
+
+Two screens, `login.tsx` and `register.tsx`, avoided the keyboard like this:
+
+```tsx
+<KeyboardAvoidingView
+  // iOS slides the whole view up so the keyboard cannot cover the
+  // button; Android resizes the window itself, so 'height' is right
+  // there and 'padding' double-counts.
+  behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+>
+```
+
+That comment is the single most copied piece of React Native folklore, and it
+used to be true. `android:windowSoftInputMode="adjustResize"` really did
+resize the window, so Android really did need less help than iOS.
+
+**Edge-to-edge ended it.** Android apps built with Expo have been edge-to-edge
+since SDK 54, with no opt-out, and an edge-to-edge window does not resize when
+the keyboard opens - the keyboard is an inset, not a change in window size. So
+`adjustResize` has nothing to act on. The platform that used to need the least
+help now needs the most, and the branch gives it the least.
+
+Expo's keyboard-handling guide is direct about the replacement: set a
+`behavior` on both platforms, and `padding` usually works best. It shows no
+`Platform.OS` branch at all.
+
+### The other half: the screens with no avoider
+
+The branch being wrong mattered less than where it was. `login` and `register`
+were the *only* two screens that had any keyboard handling. Every input on the
+path the app exists for had none:
+
+- the weight and reps fields on the active workout screen
+- the set editor, used by both the live session and session history
+- the session notes field
+- split renaming, day renaming, target editing
+
+iOS tolerated this. Android would not have.
+
+### The fix, and why it went in `Screen` rather than per screen
+
+The first attempt wrapped the session screen's `ScrollView` by hand. That was
+reverted. Opting in per screen is what had just been shown to fail - the
+screens that most needed an avoider were exactly the ones whose authors did
+not add one, and there is no check anywhere that would say so.
+
+So `KeyboardAvoider` went inside `Screen`, the component every screen already
+starts with, and the two hand-rolled ones were deleted. One wrapper, 24 usages,
+nothing to remember.
+
+It is free on a screen with no input: `padding` adds bottom padding equal to
+the keyboard height, and with nothing focused there is no keyboard and the
+padding is zero. Headers stay put because the padding lands at the bottom of
+the wrapper rather than as an offset on the children.
+
+### The pan trap, checked rather than assumed
+
+`padding` and `android.softwareKeyboardLayoutMode: 'pan'` must never be
+combined: the window pans *and* the view pads, so the input rises twice. The
+project's `app.json` does not set the key, and rather than assume what that
+means, the installed SDK's own types answered it:
+
+```
+softwareKeyboardLayoutMode?: 'resize' | 'pan';   // "Defaults to resize"
+```
+
+Default `resize`, so the trap is not armed and no config change was needed.
+Reading the dependency's types beat both guessing and searching.
+
+### Testing a layout prop, and three dead ends
+
+The test had to catch "someone reintroduces the platform branch", in a suite
+that runs entirely under `jest-expo/ios` against a project whose CI never
+builds an Android binary. Three attempts failed first, each instructively:
+
+1. `screen.root.props.behavior` - `undefined`. `behavior` is consumed by
+   `KeyboardAvoidingView` and never reaches the host view. An assertion on it
+   would have *passed while reading nothing*, which is worse than failing.
+2. `screen.UNSAFE_getByType(KeyboardAvoidingView)` - removed in RNTL 14, so
+   the composite element is simply not reachable.
+3. A manual `view.unmount()` inside a loop - collided with RNTL's own cleanup
+   and left every later render in the file detached, reported as
+   `view.root` being `null` two tests away from the cause.
+
+What worked was asking what the component *renders*, and measuring it:
+
+```
+behavior="padding"   ->  [{ flex: 1 }, { paddingBottom: 0 }]
+behavior="height"    ->  { flex: 1 }
+behavior="position"  ->  { flex: 1 }
+no behavior          ->  { flex: 1 }
+```
+
+Only `padding` produces a `paddingBottom` entry. Asserting that is a real
+behavioural check rather than a restatement of the source - and it was proved
+to be one by putting the bad idiom back and watching the Android case go red.
+A guard that has never been seen to fail is not yet a guard.
+
+### What is still unverified
+
+All of this is reasoning plus documentation. None of it has met an Android
+phone. The checklist in `docs/ANDROID-TEST-PASS.md` exists because reading
+code is how the Android bugs were *found*, not how they will be confirmed
+fixed.
+
+### Questions I should be able to answer
+
+- *Why does edge-to-edge stop `adjustResize` from working?*
+- *Why is `behavior="height"` on Android no longer the right answer, and what
+  changed?*
+- *Why does combining `padding` with `softwareKeyboardLayoutMode: 'pan'` move
+  an input twice?*
+- *Why is a shared wrapper in `Screen` a better fix here than adding a
+  `KeyboardAvoidingView` to each screen that needs one?*
+- *Why would asserting `props.behavior` have been a test that proves nothing?*
+- *What does it mean to verify a test by deliberately breaking the code?*
