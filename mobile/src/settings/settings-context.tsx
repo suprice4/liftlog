@@ -7,6 +7,12 @@ import {
   useMemo,
   useState,
 } from 'react';
+import {
+  DEFAULT_REP_RANGE,
+  parseRepRange,
+  serialiseRepRange,
+  type RepRange,
+} from './rep-range';
 import type { WeightUnit } from './units';
 
 /**
@@ -38,11 +44,18 @@ export type RestSeconds = (typeof REST_PRESETS)[number];
 export const DEFAULT_SETTINGS = {
   unit: 'kg' as WeightUnit,
   restSeconds: 90 as RestSeconds,
+  /** The coach's fallback range, used when nothing in the plan supplies one. */
+  defaultRepRange: DEFAULT_REP_RANGE,
+  /** Warm-up suggestions are on by default: they are the half of the coach
+   *  that saves the most thinking, and one tap dismisses a row. */
+  warmupSuggestions: true,
 };
 
 export interface Settings {
   unit: WeightUnit;
   restSeconds: RestSeconds;
+  defaultRepRange: RepRange;
+  warmupSuggestions: boolean;
 }
 
 interface SettingsContextValue extends Settings {
@@ -50,11 +63,15 @@ interface SettingsContextValue extends Settings {
   loaded: boolean;
   setUnit: (unit: WeightUnit) => void;
   setRestSeconds: (seconds: RestSeconds) => void;
+  setDefaultRepRange: (range: RepRange) => void;
+  setWarmupSuggestions: (enabled: boolean) => void;
 }
 
 const STORAGE_KEYS = {
   unit: 'liftlog.settings.unit',
   restSeconds: 'liftlog.settings.restSeconds',
+  defaultRepRange: 'liftlog.settings.defaultRepRange',
+  warmupSuggestions: 'liftlog.settings.warmupSuggestions',
 } as const;
 
 const SettingsContext = createContext<SettingsContextValue | null>(null);
@@ -76,12 +93,21 @@ export function SettingsProvider({
         const pairs = await AsyncStorage.multiGet([
           STORAGE_KEYS.unit,
           STORAGE_KEYS.restSeconds,
+          STORAGE_KEYS.defaultRepRange,
+          STORAGE_KEYS.warmupSuggestions,
         ]);
         if (cancelled) return;
         const stored = new Map(pairs);
         setSettings({
           unit: parseUnit(stored.get(STORAGE_KEYS.unit)),
           restSeconds: parseRestSeconds(stored.get(STORAGE_KEYS.restSeconds)),
+          defaultRepRange: parseRepRange(
+            stored.get(STORAGE_KEYS.defaultRepRange),
+          ),
+          warmupSuggestions: parseFlag(
+            stored.get(STORAGE_KEYS.warmupSuggestions),
+            DEFAULT_SETTINGS.warmupSuggestions,
+          ),
         });
       } catch {
         // A failed read is not worth a visible error: the defaults are
@@ -115,9 +141,39 @@ export function SettingsProvider({
     ).catch(() => {});
   }, []);
 
+  const setDefaultRepRange = useCallback((defaultRepRange: RepRange) => {
+    setSettings((current) => ({ ...current, defaultRepRange }));
+    void AsyncStorage.setItem(
+      STORAGE_KEYS.defaultRepRange,
+      serialiseRepRange(defaultRepRange),
+    ).catch(() => {});
+  }, []);
+
+  const setWarmupSuggestions = useCallback((warmupSuggestions: boolean) => {
+    setSettings((current) => ({ ...current, warmupSuggestions }));
+    void AsyncStorage.setItem(
+      STORAGE_KEYS.warmupSuggestions,
+      warmupSuggestions ? 'true' : 'false',
+    ).catch(() => {});
+  }, []);
+
   const value = useMemo<SettingsContextValue>(
-    () => ({ ...settings, loaded, setUnit, setRestSeconds }),
-    [settings, loaded, setUnit, setRestSeconds],
+    () => ({
+      ...settings,
+      loaded,
+      setUnit,
+      setRestSeconds,
+      setDefaultRepRange,
+      setWarmupSuggestions,
+    }),
+    [
+      settings,
+      loaded,
+      setUnit,
+      setRestSeconds,
+      setDefaultRepRange,
+      setWarmupSuggestions,
+    ],
   );
 
   return (
@@ -151,4 +207,15 @@ export function parseRestSeconds(raw: string | null | undefined): RestSeconds {
     REST_PRESETS.find((preset) => preset === value) ??
     DEFAULT_SETTINGS.restSeconds
   );
+}
+
+/** A stored boolean. Only the exact strings count, so a value written by a
+ *  future version cannot turn a feature half-on. */
+export function parseFlag(
+  raw: string | null | undefined,
+  fallback: boolean,
+): boolean {
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  return fallback;
 }

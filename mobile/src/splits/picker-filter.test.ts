@@ -3,6 +3,7 @@ import {
   applyPickerFilter,
   availableMuscleGroups,
   canOfferCreate,
+  createFooterState,
   selectablePool,
 } from './picker-filter';
 
@@ -138,5 +139,53 @@ describe('canOfferCreate', () => {
   it('refuses a name the backend would reject for length', () => {
     expect(canOfferCreate('x'.repeat(201))).toBe(false);
     expect(canOfferCreate('x'.repeat(200))).toBe(true);
+  });
+});
+
+/**
+ * The footer is three states rather than a boolean plus a message, so the
+ * caller cannot render the offer and the excuse at once. Creating an exercise
+ * is a POST with a server-assigned id and no idempotency key, so unlike
+ * logging a set it cannot be safely queued offline - hence an explanation
+ * rather than a tappable button that would fail.
+ */
+describe('createFooterState', () => {
+  it('is hidden while the search is too short to name anything', () => {
+    expect(createFooterState('', true)).toBe('hidden');
+    expect(createFooterState('p', true)).toBe('hidden');
+  });
+
+  it('is hidden when offline too, since there is still nothing to create', () => {
+    expect(createFooterState('p', false)).toBe('hidden');
+  });
+
+  it('offers the create when there is a name and a connection', () => {
+    expect(createFooterState('Pec Deck', true)).toBe('offer');
+  });
+
+  it('explains rather than offers when the connection is gone', () => {
+    expect(createFooterState('Pec Deck', false)).toBe('offline');
+  });
+
+  it('never offers a name the backend would reject, even online', () => {
+    expect(createFooterState('x'.repeat(201), true)).toBe('hidden');
+  });
+
+  it('agrees with canOfferCreate about what counts as nameable', () => {
+    // The two must not drift: the footer's visibility is canOfferCreate's
+    // answer, and only the online/offline split belongs to this function.
+    for (const search of [
+      '',
+      ' ',
+      'p',
+      'pe',
+      ' Pec Deck ',
+      'x'.repeat(200),
+      'x'.repeat(201),
+    ]) {
+      const nameable = canOfferCreate(search);
+      expect(createFooterState(search, true) === 'hidden').toBe(!nameable);
+      expect(createFooterState(search, false) === 'hidden').toBe(!nameable);
+    }
   });
 });

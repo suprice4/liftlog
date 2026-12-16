@@ -95,3 +95,27 @@ export function canOfferCreate(search: string): boolean {
   const trimmed = search.trim();
   return trimmed.length >= 2 && trimmed.length <= 200;
 }
+
+/**
+ * What the picker's footer should show: nothing, the create offer, or the
+ * reason it cannot be offered.
+ *
+ * Creating an exercise is a POST, and there is no idempotency key for it (the
+ * id is the server's), so unlike logging a set it cannot be queued offline -
+ * a retry would risk a second row, and the 409 on a duplicate name is the
+ * server's only defence. So the offer is replaced by a plain explanation
+ * rather than left tappable to fail: "Connect to create a new exercise" tells
+ * the user what to do, where a queued-and-maybe-lost create would not.
+ *
+ * Three states rather than a boolean plus a message, so the caller cannot
+ * render the offer and the excuse at once.
+ */
+export type CreateFooterState = 'hidden' | 'offer' | 'offline';
+
+export function createFooterState(
+  search: string,
+  online: boolean,
+): CreateFooterState {
+  if (!canOfferCreate(search)) return 'hidden';
+  return online ? 'offer' : 'offline';
+}

@@ -20,10 +20,11 @@ import { Chip } from '@/components/chip';
 import { ErrorMessage } from '@/components/message';
 import { NoticeBar, useNotice } from '@/components/notice';
 import { TextField } from '@/components/text-field';
+import { useIsOnline } from '@/api/use-is-online';
 import {
   applyPickerFilter,
   availableMuscleGroups,
-  canOfferCreate,
+  createFooterState,
   selectablePool,
 } from '@/splits/picker-filter';
 import { colors, radius, spacing, typography } from '@/theme';
@@ -65,6 +66,7 @@ export function ExercisePicker({
 }): React.ReactElement {
   const { data: exercises, isPending, error, refetch } = useExercises();
   const createExercise = useCreateExercise();
+  const online = useIsOnline();
   const { notice, showError, dismiss } = useNotice();
 
   const [search, setSearch] = useState('');
@@ -80,6 +82,7 @@ export function ExercisePicker({
     () => applyPickerFilter(pool, { search, muscleGroup }),
     [pool, search, muscleGroup],
   );
+  const footer = createFooterState(search, online);
 
   if (isPending) {
     return (
@@ -106,6 +109,7 @@ export function ExercisePicker({
     return (
       <CreateExerciseForm
         initialName={search.trim()}
+        offline={!online}
         busy={createExercise.isPending || busy}
         notice={<NoticeBar notice={notice} onDismiss={dismiss} />}
         onCancel={() => setCreating(false)}
@@ -183,7 +187,13 @@ export function ExercisePicker({
         // `undefined`, not `null`: FlatList's footer prop takes a component or
         // an element, and null is neither as far as its types are concerned.
         ListFooterComponent={
-          !canOfferCreate(search) ? undefined : (
+          footer === 'hidden' ? undefined : footer === 'offline' ? (
+            <View style={styles.createRow}>
+              <Text style={styles.offlineText}>
+                Connect to create a new exercise.
+              </Text>
+            </View>
+          ) : (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`Create ${search.trim()}`}
@@ -253,12 +263,16 @@ function ExerciseOption({
  */
 function CreateExerciseForm({
   initialName,
+  offline,
   busy,
   notice,
   onCancel,
   onSubmit,
 }: {
   initialName: string;
+  /** The connection dropped while the form was open: creating needs a round
+   *  trip, so the button waits rather than failing. */
+  offline: boolean;
   busy: boolean;
   notice: React.ReactNode;
   onCancel: () => void;
@@ -274,6 +288,7 @@ function CreateExerciseForm({
   const [nameError, setNameError] = useState<string | null>(null);
 
   const submit = (): void => {
+    if (offline) return;
     const trimmed = name.trim();
     if (!trimmed) {
       setNameError('Give the exercise a name.');
@@ -342,9 +357,20 @@ function CreateExerciseForm({
           <Button label="Back" variant="ghost" onPress={onCancel} />
         </View>
         <View style={styles.formAction}>
-          <Button label="Create and add" onPress={submit} loading={busy} />
+          <Button
+            label="Create and add"
+            onPress={submit}
+            loading={busy}
+            disabled={offline}
+          />
         </View>
       </View>
+
+      {offline ? (
+        <Text style={styles.offlineText}>
+          Connect to create a new exercise.
+        </Text>
+      ) : null}
     </ScrollView>
   );
 }
@@ -437,6 +463,10 @@ const styles = StyleSheet.create({
   createText: {
     ...typography.bodyStrong,
     color: colors.accent,
+  },
+  offlineText: {
+    ...typography.body,
+    color: colors.textMuted,
   },
   formContent: {
     padding: spacing.lg,

@@ -173,3 +173,76 @@ function toInfo(exercise: {
     isCustom: exercise.isCustom,
   };
 }
+
+/* ------------------------------------------------------------------ status */
+
+/**
+ * Where this exercise stands, as three states.
+ *
+ * - `notStarted` - nothing logged, or warm-ups only.
+ * - `started` - at least one **working** set. Warm-ups deliberately do not
+ *   count: a warm-up is preparation, and an exercise you have only warmed up
+ *   for is one you have not done yet. Counting them would make the "what is
+ *   still left on this day" read wrong in exactly the situation the user is in
+ *   when they look at it.
+ * - `done` - the plan's `targetSets` working sets are in. **Only reachable
+ *   with a plan.** A freestyle or mid-workout-added exercise has no target, so
+ *   there is no number that would make it finished, and claiming otherwise
+ *   would be the app inventing a goal the user never set.
+ */
+export type ExerciseStatus = 'notStarted' | 'started' | 'done';
+
+export function exerciseStatus(card: WorkoutCard): ExerciseStatus {
+  if (card.isDone) return 'done';
+  return card.workingSetCount > 0 ? 'started' : 'notStarted';
+}
+
+/**
+ * The words a screen reader says, and the words next to the icon.
+ *
+ * The status is shown as an **icon plus a colour plus this label**, never as a
+ * colour alone: red/green is the single most common accessibility failure in
+ * fitness apps, and roughly one man in twelve cannot read it.
+ */
+export const STATUS_LABELS: Record<ExerciseStatus, string> = {
+  notStarted: 'Not started',
+  started: 'In progress',
+  done: 'Done',
+};
+
+/* ------------------------------------------------------------------ counts */
+
+export interface SessionSetCounts {
+  /** Every set, warm-ups included. */
+  total: number;
+  /** Working sets only - the number that means anything for volume. */
+  working: number;
+}
+
+/**
+ * How much has been logged in this session, counted from the server's own
+ * copy of it.
+ *
+ * Not taken from `session.workingSetCount`, even though the backend sends
+ * one: the header shows both numbers, the warm-up total has no field, and
+ * deriving both from the same array means they can never disagree with the
+ * cards below them.
+ */
+export function countSessionSets(session: SessionDetail): SessionSetCounts {
+  let total = 0;
+  let working = 0;
+  for (const entry of session.exercises) {
+    for (const set of entry.sets) {
+      total += 1;
+      if (!set.isWarmup) working += 1;
+    }
+  }
+  return { total, working };
+}
+
+/** "12 sets · 9 working", or "No sets yet". */
+export function describeSetCounts(counts: SessionSetCounts): string {
+  if (counts.total === 0) return 'No sets yet';
+  const sets = `${counts.total} ${counts.total === 1 ? 'set' : 'sets'}`;
+  return `${sets} · ${counts.working} working`;
+}

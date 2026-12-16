@@ -13,6 +13,12 @@ import {
   useSettings,
   type RestSeconds,
 } from '@/settings/settings-context';
+import {
+  formatRepRange,
+  REP_RANGE_BOUNDS,
+  validateRepRange,
+  type RepRangeErrors,
+} from '@/settings/rep-range';
 import { formatWeight, UNIT_LABELS, type WeightUnit } from '@/settings/units';
 import { formatClock } from '@/workout/rest-timer';
 import { colors, radius, spacing, typography } from '@/theme';
@@ -94,6 +100,8 @@ export default function SettingsScreen(): React.ReactElement {
         </View>
 
         <WorkoutPreferences />
+
+        <TrainingPreferences />
 
         <Button
           label="Sign out"
@@ -216,6 +224,107 @@ function WorkoutPreferences(): React.ReactElement {
 }
 
 /**
+ * Training: the coach's two knobs.
+ *
+ * **Default rep range.** The progression coach is double progression, which
+ * needs a rep range to progress *inside*. A split day supplies one per
+ * exercise, so this is the fallback for freestyle work and for an exercise
+ * added mid-workout - the two cases with no plan row behind them. It is a
+ * setting rather than a constant because a range is a training decision: 8-12
+ * suits hypertrophy and 3-5 suits strength, and the app has no business
+ * assuming which one you are running.
+ *
+ * **Warm-up suggestions.** On by default. Nothing is ever logged for you - a
+ * suggestion is a pre-filled row with a button on it.
+ */
+function TrainingPreferences(): React.ReactElement {
+  const {
+    defaultRepRange,
+    warmupSuggestions,
+    setDefaultRepRange,
+    setWarmupSuggestions,
+  } = useSettings();
+
+  const [draft, setDraft] = useState({
+    min: String(defaultRepRange.min),
+    max: String(defaultRepRange.max),
+  });
+  const [errors, setErrors] = useState<RepRangeErrors>({});
+
+  /**
+   * Committed on blur rather than per keystroke: "1" on the way to "12" is a
+   * valid range and would be saved, so typing the second digit would be
+   * saving twice and briefly storing something the user never meant.
+   */
+  const commit = (next: { min: string; max: string }): void => {
+    const result = validateRepRange(next);
+    if (!result.ok) {
+      setErrors(result.errors);
+      return;
+    }
+    setErrors({});
+    setDefaultRepRange(result.values);
+  };
+
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardLabel}>Default rep range</Text>
+      <View style={styles.rangeRow}>
+        <View style={styles.rangeField}>
+          <TextField
+            label="Min"
+            value={draft.min}
+            onChangeText={(min) => setDraft((current) => ({ ...current, min }))}
+            onBlur={() => commit(draft)}
+            error={errors.min}
+            keyboardType="number-pad"
+            maxLength={2}
+          />
+        </View>
+        <View style={styles.rangeField}>
+          <TextField
+            label="Max"
+            value={draft.max}
+            onChangeText={(max) => setDraft((current) => ({ ...current, max }))}
+            onBlur={() => commit(draft)}
+            error={errors.max}
+            keyboardType="number-pad"
+            maxLength={2}
+          />
+        </View>
+      </View>
+      <Text style={styles.cardHint}>
+        Used when an exercise has no range in your split - freestyle workouts,
+        or an exercise added mid-session. Currently{' '}
+        {formatRepRange(defaultRepRange)} reps. Allowed: {REP_RANGE_BOUNDS.min}
+        &#8211;{REP_RANGE_BOUNDS.max}.
+      </Text>
+
+      <View style={styles.divider} />
+
+      <Text style={styles.cardLabel}>Warm-up suggestions</Text>
+      <View style={styles.chipRow}>
+        <Chip
+          label="On"
+          selected={warmupSuggestions}
+          onPress={() => setWarmupSuggestions(true)}
+        />
+        <Chip
+          label="Off"
+          selected={!warmupSuggestions}
+          onPress={() => setWarmupSuggestions(false)}
+        />
+      </View>
+      <Text style={styles.cardHint}>
+        Suggests 50% &#215; 4&#8211;6 and 87.5% &#215; 1 before your working
+        sets, rounded to the nearest plate and never below the bar. One tap logs
+        one; nothing is ever logged for you.
+      </Text>
+    </View>
+  );
+}
+
+/**
  * Which build is running, and which API it points at.
  *
  * Deliberately the least prominent block on the screen, and deliberately
@@ -250,6 +359,13 @@ const styles = StyleSheet.create({
     paddingTop: spacing.lg,
     paddingBottom: spacing.xxxl,
     gap: spacing.lg,
+  },
+  rangeRow: {
+    flexDirection: 'row',
+    gap: spacing.md,
+  },
+  rangeField: {
+    flex: 1,
   },
   chipRow: {
     flexDirection: 'row',

@@ -1,5 +1,13 @@
 import type { SessionDetail, SessionSet } from '@/api/types';
-import { buildWorkoutCards, describeProgress } from './cards';
+import {
+  buildWorkoutCards,
+  countSessionSets,
+  describeProgress,
+  describeSetCounts,
+  exerciseStatus,
+  STATUS_LABELS,
+  type ExerciseStatus,
+} from './cards';
 
 function exercise(id: string, name: string) {
   return {
@@ -259,5 +267,122 @@ describe('describeProgress', () => {
     expect(describeProgress(card(0, null))).toBe('No sets yet');
     expect(describeProgress(card(1, null))).toBe('1 set');
     expect(describeProgress(card(4, null))).toBe('4 sets');
+  });
+});
+
+/**
+ * Status is shown as an icon plus a colour plus a label, never a colour
+ * alone - roughly one man in twelve cannot read red against green, and this
+ * is a fitness app.
+ */
+describe('exerciseStatus', () => {
+  const card = (
+    workingSetCount: number,
+    isDone: boolean,
+    sets: SessionSet[] = [],
+  ) => ({
+    exerciseId: 'x',
+    exercise: exercise('x', 'X'),
+    target: null,
+    sets,
+    workingSetCount,
+    isDone,
+    isPlaceholder: false,
+  });
+
+  it('is notStarted with nothing logged', () => {
+    expect(exerciseStatus(card(0, false))).toBe('notStarted');
+  });
+
+  it('is still notStarted after warm-ups only', () => {
+    // A warm-up is preparation. Counting it would make "what is left on this
+    // day" read wrong in exactly the moment the user checks it.
+    expect(exerciseStatus(card(0, false, [set(1, true)]))).toBe('notStarted');
+  });
+
+  it('is started on the first working set', () => {
+    expect(exerciseStatus(card(1, false))).toBe('started');
+  });
+
+  it('is done when the plan is satisfied', () => {
+    expect(exerciseStatus(card(3, true))).toBe('done');
+  });
+
+  it('prefers done over started, so a finished lift never reads in progress', () => {
+    expect(exerciseStatus(card(5, true))).toBe('done');
+  });
+
+  it('has a label for every status, so none renders blank', () => {
+    const all: ExerciseStatus[] = ['notStarted', 'started', 'done'];
+    for (const status of all) {
+      expect(STATUS_LABELS[status]).toEqual(expect.any(String));
+      expect(STATUS_LABELS[status].length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('countSessionSets', () => {
+  it('counts nothing for an empty session', () => {
+    expect(countSessionSets(session())).toEqual({ total: 0, working: 0 });
+  });
+
+  it('counts warm-ups in the total but not in the working count', () => {
+    const detail = session({
+      exercises: [
+        {
+          exercise: exercise('bench', 'Bench'),
+          sets: [set(1, true), set(2), set(3)],
+        },
+      ],
+    } as Partial<SessionDetail>);
+
+    expect(countSessionSets(detail)).toEqual({ total: 3, working: 2 });
+  });
+
+  it('adds up across exercises', () => {
+    const detail = session({
+      exercises: [
+        { exercise: exercise('a', 'A'), sets: [set(1), set(2)] },
+        { exercise: exercise('b', 'B'), sets: [set(1, true), set(2)] },
+      ],
+    } as Partial<SessionDetail>);
+
+    expect(countSessionSets(detail)).toEqual({ total: 4, working: 3 });
+  });
+
+  it('is derived from the sets, not from the server summary field', () => {
+    // The header shows both numbers and there is no warm-up total on the
+    // response, so deriving both from one array is what stops them
+    // disagreeing with the cards below.
+    const detail = session({
+      workingSetCount: 99,
+      exercises: [{ exercise: exercise('a', 'A'), sets: [set(1)] }],
+    } as Partial<SessionDetail>);
+
+    expect(countSessionSets(detail).working).toBe(1);
+  });
+});
+
+describe('describeSetCounts', () => {
+  it('says so when nothing is logged', () => {
+    expect(describeSetCounts({ total: 0, working: 0 })).toBe('No sets yet');
+  });
+
+  it('uses the singular for one set', () => {
+    expect(describeSetCounts({ total: 1, working: 1 })).toBe(
+      '1 set · 1 working',
+    );
+  });
+
+  it('shows both numbers', () => {
+    expect(describeSetCounts({ total: 12, working: 9 })).toBe(
+      '12 sets · 9 working',
+    );
+  });
+
+  it('handles warm-ups only, where working is zero', () => {
+    expect(describeSetCounts({ total: 2, working: 0 })).toBe(
+      '2 sets · 0 working',
+    );
   });
 });
