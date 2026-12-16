@@ -46,7 +46,7 @@ Worth knowing before hunting for bugs, so time is not spent re-checking these.
 
 ## 3. Ranked risks
 
-### R1 — Soft keyboard covers the set input (highest risk, functional)
+### R1 — Soft keyboard covers the set input (highest risk, functional) — FIXED, UNVERIFIED
 
 Only two screens in the app use `KeyboardAvoidingView`: `login.tsx` and
 `register.tsx`, both branching `Platform.OS === 'ios' ? 'padding' : 'height'`.
@@ -67,6 +67,14 @@ behind the keyboard with no way to scroll to them.
 
 This is the single most likely thing to make the app unusable on Android, and
 it is on the core logging path.
+
+**Fixed pre-emptively in `dc2b395`**, before the phone arrived, because the
+cause was provable by reading: Android is edge-to-edge and its window no
+longer resizes for the keyboard. `KeyboardAvoider` (`behavior="padding"`, no
+platform branch) now sits inside `Screen`, so all 24 screens get it, and the
+two hand-rolled `KeyboardAvoidingView`s are gone. The checklist below
+therefore **verifies a fix** rather than hunting the bug - but it has still
+never run on Android, so treat it as unconfirmed.
 
 ### R2 — Edge-to-edge
 
@@ -217,4 +225,7 @@ mode, and whether it reproduces on the iPhone X. A difference that reproduces
 on iOS is not an Android bug and belongs in its own commit.
 
 Expected outcome, stated in advance so it cannot be rationalised afterwards:
-**R1 is likely to be a real bug.** The others are checks.
+**R1 was a real bug** - found by reading and fixed in `dc2b395`, so the
+keyboard items below are confirming a fix. R2 (edge-to-edge insets with a
+3-button navigation bar) is the most likely remaining failure. The rest are
+checks.
