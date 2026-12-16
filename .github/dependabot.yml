@@ -109,8 +109,31 @@ updates:
       - dependency-name: '@types/jest'
         update-types: ['version-update:semver-major']
 
+      # --- Held by a *transitive* SDK constraint, not by the matrix ---------
+      #
+      # eslint itself is not in the SDK matrix, but `eslint-config-expo` is
+      # (held above, moved only by `expo install expo@^NN --fix`), and it
+      # bundles its own plugins:
+      #
+      #   eslint-plugin-react  7.37.5  peer eslint ^3 || ... || ^9.7
+      #   eslint-plugin-import 2.32.0  peer eslint ^2 || ... || ^9
+      #
+      # Neither accepts eslint 10. npm only *warns* about the conflict and
+      # installs anyway, so PR #7 (eslint 9.39.5 -> 10.16.0) failed at run
+      # time rather than at install, with
+      #
+      #   TypeError: Error while loading rule 'react/display-name':
+      #     contextOrFilename.getFilename is not a function
+      #
+      # Being outside the SDK matrix does not make a package independent of
+      # it. Majors are held until Expo ships an eslint-config-expo that
+      # accepts eslint 10; minors and patches still flow. Drop this hold then.
+      - dependency-name: eslint
+        update-types: ['version-update:semver-major']
+
       # Deliberately NOT ignored, and must stay that way: @tanstack/*,
-      # openapi-fetch, openapi-typescript, @testing-library/*, eslint,
-      # prettier. None is part of the SDK matrix, and none of the wildcards
-      # above can reach them - `react-native-*` does not match
-      # `@testing-library/react-native`, which is a scoped name.
+      # openapi-fetch, openapi-typescript, @testing-library/*, prettier. None
+      # is part of the SDK matrix, none is constrained by a held config the
+      # way eslint is, and none of the wildcards above can reach them -
+      # `react-native-*` does not match `@testing-library/react-native`,
+      # which is a scoped name.
