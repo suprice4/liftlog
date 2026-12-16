@@ -163,8 +163,12 @@ describe('createFooterState', () => {
     expect(createFooterState('Pec Deck', true)).toBe('offer');
   });
 
-  it('explains rather than offers when the connection is gone', () => {
-    expect(createFooterState('Pec Deck', false)).toBe('offline');
+  it('still offers, with a warning, when the connection looks gone', () => {
+    // Never 'hidden': a connectivity flag may warn but must not disable. The
+    // device proved why - NetInfo reported a working connection as
+    // unreachable, and hiding the row made creating an exercise impossible
+    // with no way to override it.
+    expect(createFooterState('Pec Deck', false)).toBe('offerWithWarning');
   });
 
   it('never offers a name the backend would reject, even online', () => {

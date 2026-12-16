@@ -1,4 +1,5 @@
 import NetInfo from '@react-native-community/netinfo';
+import { API_BASE_URL } from './config';
 import {
   focusManager,
   onlineManager,
@@ -102,11 +103,43 @@ export function startAppFocusTracking(): () => void {
  * null is treated as online - being optimistic for a second is better than
  * pausing a set the user just logged on a perfectly good connection.
  *
+ * **The probe is pointed at this app's own API, and that is the fix for a real
+ * device bug.** NetInfo decides `isInternetReachable` by fetching a URL, and
+ * its default is Google's `generate_204`. On the iPhone X that probe came back
+ * failing while the connection was fine, so `isInternetReachable` was `false`
+ * - not `null`, so the `??` chain took it - and the whole app believed it was
+ * offline: "Offline, sets will sync" during workouts, and, because the picker
+ * gated on the same flag, no way to create an exercise at all.
+ *
+ * Probing `/health` removes a third party from the answer and makes "online"
+ * mean the only thing this app actually needs it to mean: *can I reach
+ * LiftLog?* A reachable API with an unreachable Google is online for our
+ * purposes, and the reverse is useless to us.
+ *
+ * `reachabilityTest` accepts **any** HTTP response, including a 503. Getting
+ * a status back proves the network carried a request and an answer, which is
+ * exactly the question `onlineManager` asks; a 503 means the API is awake but
+ * its database is not, which is a different problem and already surfaces as a
+ * real error from the request itself. Treating it as "offline" would pause
+ * mutations that deserve to fail loudly.
+ *
  * Unlike startAppFocusTracking there is nothing to unsubscribe: TanStack
  * Query owns the listener and replaces it if this is called again, so the
  * NetInfo subscription below is torn down by the manager itself.
  */
 export function startOnlineTracking(): void {
+  // Must run before any listener is added: NetInfo reads this configuration
+  // when it sets its reachability probe up, not per request.
+  NetInfo.configure({
+    reachabilityUrl: `${API_BASE_URL}/health`,
+    reachabilityTest: async (response) => response.status > 0,
+    // `/health` is the backend's only unauthenticated, un-throttled route, so
+    // polling it is safe - but there is no reason to be noisy about it.
+    reachabilityLongTimeout: 60_000,
+    reachabilityShortTimeout: 5_000,
+    reachabilityRequestTimeout: 15_000,
+  });
+
   onlineManager.setEventListener((setOnline) =>
     NetInfo.addEventListener((state) => {
       setOnline(state.isInternetReachable ?? state.isConnected ?? true);

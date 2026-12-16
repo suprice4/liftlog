@@ -187,26 +187,28 @@ export function ExercisePicker({
         // `undefined`, not `null`: FlatList's footer prop takes a component or
         // an element, and null is neither as far as its types are concerned.
         ListFooterComponent={
-          footer === 'hidden' ? undefined : footer === 'offline' ? (
-            <View style={styles.createRow}>
-              <Text style={styles.offlineText}>
-                Connect to create a new exercise.
-              </Text>
+          footer === 'hidden' ? undefined : (
+            <View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Create ${search.trim()}`}
+                onPress={() => setCreating(true)}
+                style={({ pressed }) => [
+                  styles.createRow,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.createText}>
+                  Can&apos;t find it? Create &quot;{search.trim()}&quot;
+                </Text>
+              </Pressable>
+              {/* A warning, never a block: the row above stays tappable. */}
+              {footer === 'offerWithWarning' ? (
+                <Text style={styles.offlineText}>
+                  You look offline - creating needs a connection.
+                </Text>
+              ) : null}
             </View>
-          ) : (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Create ${search.trim()}`}
-              onPress={() => setCreating(true)}
-              style={({ pressed }) => [
-                styles.createRow,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text style={styles.createText}>
-                Can&apos;t find it? Create &quot;{search.trim()}&quot;
-              </Text>
-            </Pressable>
           )
         }
       />
@@ -270,8 +272,9 @@ function CreateExerciseForm({
   onSubmit,
 }: {
   initialName: string;
-  /** The connection dropped while the form was open: creating needs a round
-   *  trip, so the button waits rather than failing. */
+  /** The app believes the connection is gone. Shows a warning only - the
+   *  button stays live, because this flag is a guess and a wrong guess must
+   *  not take the feature away. */
   offline: boolean;
   busy: boolean;
   notice: React.ReactNode;
@@ -288,7 +291,11 @@ function CreateExerciseForm({
   const [nameError, setNameError] = useState<string | null>(null);
 
   const submit = (): void => {
-    if (offline) return;
+    // Deliberately no `if (offline) return` here. That silent early return,
+    // paired with a disabled button, is what made creating an exercise
+    // impossible on the device when NetInfo wrongly reported the connection
+    // as unreachable. The attempt now always goes out: it either works, or it
+    // fails with an error the user can read.
     const trimmed = name.trim();
     if (!trimmed) {
       setNameError('Give the exercise a name.');
@@ -357,18 +364,14 @@ function CreateExerciseForm({
           <Button label="Back" variant="ghost" onPress={onCancel} />
         </View>
         <View style={styles.formAction}>
-          <Button
-            label="Create and add"
-            onPress={submit}
-            loading={busy}
-            disabled={offline}
-          />
+          <Button label="Create and add" onPress={submit} loading={busy} />
         </View>
       </View>
 
       {offline ? (
         <Text style={styles.offlineText}>
-          Connect to create a new exercise.
+          You look offline. Creating needs a connection, so this may fail - tap
+          it and see.
         </Text>
       ) : null}
     </ScrollView>

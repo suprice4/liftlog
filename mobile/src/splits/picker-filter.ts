@@ -97,25 +97,31 @@ export function canOfferCreate(search: string): boolean {
 }
 
 /**
- * What the picker's footer should show: nothing, the create offer, or the
- * reason it cannot be offered.
+ * What the picker's footer should show.
  *
- * Creating an exercise is a POST, and there is no idempotency key for it (the
- * id is the server's), so unlike logging a set it cannot be queued offline -
- * a retry would risk a second row, and the 409 on a duplicate name is the
- * server's only defence. So the offer is replaced by a plain explanation
- * rather than left tappable to fail: "Connect to create a new exercise" tells
- * the user what to do, where a queued-and-maybe-lost create would not.
+ * Creating an exercise is a POST whose id the server assigns, so unlike
+ * logging a set there is no idempotency key and it cannot be safely queued
+ * offline - a retry could leave a second row. So being offline is worth
+ * *warning* about.
  *
- * Three states rather than a boolean plus a message, so the caller cannot
- * render the offer and the excuse at once.
+ * It is not worth **blocking** on, and the first version of this got that
+ * wrong. It hid the create row entirely while `onlineManager` said offline,
+ * and the device then proved why that is the wrong shape: NetInfo's default
+ * reachability probe reported failure on a working connection, so the flag was
+ * stuck false and creating an exercise became impossible, with a grey sentence
+ * where the button used to be and no way to override it.
+ *
+ * The rule that follows: **a connectivity flag may warn, never disable.** It
+ * is a guess about the world, and a wrong guess must still leave the user a
+ * way through. The attempt either succeeds - the flag was wrong - or fails
+ * with a real error the user can read. Both beat a dead control.
  */
-export type CreateFooterState = 'hidden' | 'offer' | 'offline';
+export type CreateFooterState = 'hidden' | 'offer' | 'offerWithWarning';
 
 export function createFooterState(
   search: string,
   online: boolean,
 ): CreateFooterState {
   if (!canOfferCreate(search)) return 'hidden';
-  return online ? 'offer' : 'offline';
+  return online ? 'offer' : 'offerWithWarning';
 }
